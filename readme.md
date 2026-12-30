@@ -4,6 +4,8 @@ pix is a voice-first AI assistant built for the [Waveshare ESP32-S3 Touch AMOLED
 
 It connects to the Google Gemini Live API over Wi-Fi allowing to talk to it naturally using its built-in microphone and speaker, while an animated pixel face reacts on the AMOLED screen
 
+<img src="images/pix.jpeg" alt="pix" width="150" />
+
 ## What pix can do
 
 - Simple but expressive pixel face UI
