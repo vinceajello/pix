@@ -1,0 +1,20 @@
+Diagnostics:
+  Suppress:
+    - pp_file_not_found
+    - static_assert_requirement_failed
+
+CompileFlags:
+  Add:
+    - --target=xtensa-esp32s3-elf
+    - -D__XTENSA__
+    - -isystemC:/Users/vince/.platformio/packages/toolchain-xtensa-esp-elf/xtensa-esp-elf/include/c++/14.2.0
+    - -isystemC:/Users/vince/.platformio/packages/toolchain-xtensa-esp-elf/xtensa-esp-elf/include/c++/14.2.0/xtensa-esp-elf/esp32s3/no-rtti
+    - -isystemC:/Users/vince/.platformio/packages/toolchain-xtensa-esp-elf/xtensa-esp-elf/include/c++/14.2.0/backward
+    - -isystemC:/Users/vince/.platformio/packages/toolchain-xtensa-esp-elf/lib/gcc/xtensa-esp-elf/14.2.0/include
+    - -isystemC:/Users/vince/.platformio/packages/toolchain-xtensa-esp-elf/lib/gcc/xtensa-esp-elf/14.2.0/include-fixed
+    - -isystemC:/Users/vince/.platformio/packages/toolchain-xtensa-esp-elf/xtensa-esp-elf/include
+  Remove:
+    - -mlongcalls
+    - -fno-tree-switch-conversion
+    - -mdisable-hardware-atomics
+    - -fstrict-volatile-bitfields
