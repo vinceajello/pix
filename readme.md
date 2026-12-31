@@ -13,7 +13,7 @@ It connects to the Google Gemini Live API over Wi-Fi allowing to talk to it natu
 - Built-in assistant tools: timers, reminders, notes, persistent memory, and notifications
 - Google Calendar integration (view, create, and update events)
 - Gmail integration (read and manage emails)
-- Image generation and editing
+- Image generation, editing and gallery
 - MicroSD card storage with an SFTP server (`pix.local`) for easy file access
 
 ## Setup & Configuration
@@ -42,6 +42,23 @@ Add any of these to `/setup/setup.txt` to enable extra features:
 - **Google Calendar:** `GCAL_CLIENT_ID`, `GCAL_CLIENT_SECRET`, `GCAL_REFRESH_TOKEN`, `GCAL_CALENDAR_ID`
 - **SFTP Server (`pix.local`):** `SFTP_USERNAME`, `SFTP_PASSWORD`
 
+## How to use pix
+
+After pix boots, it will connect to the Wi-Fi network specified in the configuration file,
+when pix displays his white blinking eyes , he is ready.
+
+Press the upper/boot button of the board to start listening, the eyes will turn cyan on connection and 
+should quickly become green when it is listening. Than talk and wait for his response.
+
+When done you can press the same button again to stop listening.
+
+If pix displays its angry eyes (red), it means it has lost connection to the Wi-Fi network or some error occurred.
+
+Feel free to ask pix how to use pix itself.
+
 ## Origin
 
 pix comes from the [helloesp32](https://github.com/vinceajello/helloesp32) repository and was developed on Google Antigravity with the help of Gemini
+
+### Enjoy pix!
+- vince
