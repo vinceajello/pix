@@ -44,6 +44,25 @@ void gemini_live_toggle();
 bool gemini_live_is_active();
 
 /**
+ * @brief Check whether a Gemini Live session has completed setup and is ready to exchange turns.
+ */
+bool gemini_live_is_ready();
+
+/**
+ * @brief Notify Gemini Live that an in-flight tool execution encountered a system error,
+ *        activating red-eyes mode immediately while the toolResponse is prepared.
+ */
+void gemini_live_notify_tool_error();
+
+/**
+ * @brief Inject an asynchronous runtime error prompt (as clientContent) into an active
+ *        Gemini Live session so Pix immediately speaks about it with red eyes.
+ *
+ * @return true if the session was ready and accepted the prompt, false if idle/unavailable.
+ */
+bool gemini_live_inject_error_prompt(const String& prompt);
+
+/**
  * @brief Non-blocking update tick. Call this in loop() on every frame.
  * Handles BOOT button toggle and drives the pixel face UI (eye color & mouth sound waves).
  */

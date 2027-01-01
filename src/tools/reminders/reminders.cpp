@@ -9,6 +9,7 @@
 #include "internals/ssd/ssd.h"
 #include "libraries/tool_utils/tool_registry.h"
 #include "libraries/tool_utils/tool_utils.h"
+#include "tools/errors/errors.h"
 
 namespace {
 
@@ -122,6 +123,7 @@ bool reminders_init() {
 
 String add_reminder(const String& reminder_name, const String& reminder_text, const String& reminder_date) {
     if (!s_reminders_initialized && !reminders_init()) {
+        PIX_REPORT_ERROR("Reminders", 0, "Reminders SD storage not initialized", REMINDERS_DIR_PATH);
         return "Error: reminders storage not initialized.";
     }
 
@@ -155,6 +157,7 @@ String add_reminder(const String& reminder_name, const String& reminder_text, co
     cJSON_Delete(root);
     if (!json_str) {
         if (s_reminders_mutex) xSemaphoreGive(s_reminders_mutex);
+        PIX_REPORT_ERROR("Reminders", 0, "Failed to serialize reminder JSON", name);
         return "Error: failed to serialize reminder JSON.";
     }
 
@@ -162,6 +165,7 @@ String add_reminder(const String& reminder_name, const String& reminder_text, co
     if (!f) {
         cJSON_free(json_str);
         if (s_reminders_mutex) xSemaphoreGive(s_reminders_mutex);
+        PIX_REPORT_ERROR("Reminders", 0, "Failed to open reminder file on SD card for writing", path);
         return "Error: failed to open reminder file for writing.";
     }
 
@@ -174,6 +178,7 @@ String add_reminder(const String& reminder_name, const String& reminder_text, co
     if (s_reminders_mutex) xSemaphoreGive(s_reminders_mutex);
 
     if (written != len) {
+        PIX_REPORT_ERROR("Reminders", 0, "Incomplete SD write while saving reminder", path);
         return "Error: incomplete write while saving reminder.";
     }
 
@@ -208,6 +213,7 @@ bool remove_reminder(const String& reminder_id) {
 
 String list_reminders() {
     if (!s_reminders_initialized && !reminders_init()) {
+        PIX_REPORT_ERROR("Reminders", 0, "Reminders SD storage not initialized", REMINDERS_DIR_PATH);
         return "Error: reminders storage not initialized.";
     }
 

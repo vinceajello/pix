@@ -19,6 +19,7 @@
 #include "pix/pix.h"                            // Pix agent system prompt
 #include "tools/calendar/calendar.h"            // Google Calendar tools (list_events / create_event / update_event / freebusy_query)
 #include "tools/email/email.h"                  // Gmail IMAP tools (read_latest_emails / read_email / mark_email_as_read)
+#include "tools/errors/errors.h"                // Diagnostic trace logger, /errors storage & error tools
 #include "tools/images/images.h"                // Nano Banana image generation & editing tools
 #include "tools/memory/memory_tools.h"          // Persistent memory tools (read_memory / write_memory)
 #include "tools/notes/notes.h"                  // Persistent notes tools (read_note / list_notes / write_note)
@@ -129,6 +130,11 @@ void setup() {
     // --- INITIALIZE NOTIFICATIONS (/notifications/ + WATCHDOG) ---
     bool notif_ok = ssd_ok && notifications_init();
     boot.step("Initializing Notifications", notif_ok);
+    delay(300);
+
+    // --- INITIALIZE ERRORS (/errors/ + DIAGNOSTIC RING BUFFER) ---
+    bool errors_ok = ssd_ok && errors_init();
+    boot.step("Initializing Errors", errors_ok);
     delay(300);
 
     // --- LOAD SETUP VARIABLES ---

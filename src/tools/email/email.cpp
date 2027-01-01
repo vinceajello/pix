@@ -9,6 +9,7 @@
 #include "libraries/http/http_client.h"
 #include "libraries/tool_utils/tool_registry.h"
 #include "libraries/tool_utils/tool_utils.h"
+#include "tools/errors/errors.h"
 
 namespace {
 
@@ -34,6 +35,7 @@ static String s_email = "";
 static String s_app_password = "";
 static bool s_configured = false;
 static SemaphoreHandle_t s_email_mutex = nullptr;
+static String s_last_imap_error = "";
 
 static void ensure_mutex() {
     if (s_email_mutex == nullptr) {
@@ -154,43 +156,54 @@ static bool imap_send_command(WiFiClientSecure& client, const String& tag, const
             return true;
         }
         if (line.startsWith(no_prefix) || line.startsWith(bad_prefix)) {
-            Serial.printf("[Email] IMAP error (%s): %s\n", cmd.c_str(), line.c_str());
+            String safe_cmd = cmd.startsWith("LOGIN ") ? String("LOGIN <redacted>") : cmd;
+            s_last_imap_error = "IMAP command '" + safe_cmd + "' rejected: " + line;
+            PIX_LOGF("[Email] IMAP error (%s): %s\n", safe_cmd.c_str(), line.c_str());
             return false;
         }
     }
+    String safe_cmd = cmd.startsWith("LOGIN ") ? String("LOGIN <redacted>") : cmd;
+    s_last_imap_error = "IMAP command '" + safe_cmd + "' timed out";
     return false;
 }
 
 static bool imap_connect_and_login(WiFiClientSecure& client) {
+    s_last_imap_error = "";
     if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[Email] WiFi not connected.");
+        s_last_imap_error = "Wi-Fi not connected";
+        PIX_LOGLN("[Email] WiFi not connected.");
         return false;
     }
 
     http_configure_tls(client);
     client.setTimeout(8);
     if (!client.connect(IMAP_HOST, IMAP_PORT, 8000)) {
-        Serial.println("[Email] Failed to connect to imap.gmail.com:993");
+        char err_buf[128] = {0};
+        int tls_err = client.lastError(err_buf, sizeof(err_buf));
+        s_last_imap_error = String("TLS connect to imap.gmail.com:993 failed (err=") + String(tls_err) +
+                            (err_buf[0] ? (String(": ") + err_buf) : String("")) + ")";
+        PIX_LOGF("[Email] %s\n", s_last_imap_error.c_str());
         return false;
     }
 
     // Read server greeting (* OK ...)
     String greeting;
     if (!imap_read_line(client, greeting, 8000) || !greeting.startsWith("* OK")) {
-        Serial.printf("[Email] Unexpected IMAP greeting: %s\n", greeting.c_str());
+        s_last_imap_error = "Unexpected IMAP greeting: " + greeting;
+        PIX_LOGF("[Email] Unexpected IMAP greeting: %s\n", greeting.c_str());
         client.stop();
         return false;
     }
 
     String login_cmd = "LOGIN \"" + imap_escape_quoted(s_email) + "\" \"" + imap_escape_quoted(s_app_password) + "\"";
     if (!imap_send_command(client, "A001", login_cmd)) {
-        Serial.println("[Email] IMAP login failed (check GMAIL_EMAIL / GMAIL_APP_PASSWORD).");
+        PIX_LOGLN("[Email] IMAP login failed (check GMAIL_EMAIL / GMAIL_APP_PASSWORD).");
         client.stop();
         return false;
     }
 
     if (!imap_send_command(client, "A002", "SELECT INBOX")) {
-        Serial.println("[Email] Failed to select INBOX.");
+        PIX_LOGLN("[Email] Failed to select INBOX.");
         client.stop();
         return false;
     }
@@ -302,6 +315,7 @@ bool email_tools_is_configured() { return s_configured; }
 
 String read_latest_emails() {
     if (!s_configured) {
+        PIX_REPORT_ERROR("Email", 0, "Gmail tools called while credentials are not configured", "Check GMAIL_EMAIL / GMAIL_APP_PASSWORD");
         return "Error: Gmail credentials not configured.";
     }
     ensure_mutex();
@@ -309,14 +323,18 @@ String read_latest_emails() {
 
     WiFiClientSecure client;
     if (!imap_connect_and_login(client)) {
+        String detail = s_last_imap_error;
         if (s_email_mutex) xSemaphoreGive(s_email_mutex);
+        PIX_REPORT_ERROR("Email", 0, "Failed to connect or authenticate with Gmail IMAP", detail);
         return "Error: failed to connect or authenticate with Gmail.";
     }
 
     std::vector<String> search_lines;
     if (!imap_send_command(client, "A003", "UID SEARCH UNSEEN", &search_lines)) {
+        String detail = s_last_imap_error;
         imap_logout(client);
         if (s_email_mutex) xSemaphoreGive(s_email_mutex);
+        PIX_REPORT_ERROR("Email", 0, "Gmail IMAP UID SEARCH UNSEEN failed", detail);
         return "Error: failed to search unread emails.";
     }
 
@@ -421,6 +439,7 @@ String read_latest_emails() {
 
 String read_email(const String& uid) {
     if (!s_configured) {
+        PIX_REPORT_ERROR("Email", 0, "Gmail read_email called while credentials are not configured", "");
         return "Error: Gmail credentials not configured.";
     }
     String clean_uid = uid;
@@ -434,7 +453,9 @@ String read_email(const String& uid) {
 
     WiFiClientSecure client;
     if (!imap_connect_and_login(client)) {
+        String detail = s_last_imap_error;
         if (s_email_mutex) xSemaphoreGive(s_email_mutex);
+        PIX_REPORT_ERROR("Email", 0, "Failed to connect or authenticate with Gmail IMAP", detail);
         return "Error: failed to connect or authenticate with Gmail.";
     }
 
@@ -487,6 +508,7 @@ String read_email(const String& uid) {
 
 bool mark_email_as_read(const String& uid) {
     if (!s_configured) {
+        PIX_REPORT_ERROR("Email", 0, "Gmail mark_email_as_read called while credentials are not configured", "");
         return false;
     }
     String clean_uid = uid;
@@ -500,17 +522,23 @@ bool mark_email_as_read(const String& uid) {
 
     WiFiClientSecure client;
     if (!imap_connect_and_login(client)) {
+        String detail = s_last_imap_error;
         if (s_email_mutex) xSemaphoreGive(s_email_mutex);
+        PIX_REPORT_ERROR("Email", 0, "Failed to connect or authenticate with Gmail IMAP", detail);
         return false;
     }
 
     String cmd = "UID STORE " + clean_uid + " +FLAGS.SILENT (\\Seen)";
     bool ok = imap_send_command(client, "A003", cmd);
+    String detail = s_last_imap_error;
 
     imap_logout(client);
     if (s_email_mutex) xSemaphoreGive(s_email_mutex);
 
-    Serial.printf("[Email] Mark UID %s as read (%s)\n", clean_uid.c_str(), ok ? "OK" : "FAIL");
+    PIX_LOGF("[Email] Mark UID %s as read (%s)\n", clean_uid.c_str(), ok ? "OK" : "FAIL");
+    if (!ok) {
+        PIX_REPORT_ERROR("Email", 0, "Failed to mark Gmail message as read via IMAP", "UID=" + clean_uid + " | " + detail);
+    }
     return ok;
 }
 

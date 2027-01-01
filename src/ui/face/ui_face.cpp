@@ -79,6 +79,14 @@ static float s_wave_phase = 0.0f;
 
 static uint32_t next_blink_delay() { return 2400 + (esp_random() % 2800); }
 
+static bool is_error_face_state(UiFaceState state) {
+    return (state == UI_FACE_ERROR || state == UI_FACE_ERROR_SPEAKING);
+}
+
+static bool is_speaking_face_state(UiFaceState state) {
+    return (state == UI_FACE_SPEAKING || state == UI_FACE_ERROR_SPEAKING);
+}
+
 static uint32_t get_eye_color(UiFaceState state) {
     switch (state) {
         case UI_FACE_LISTENING:
@@ -87,6 +95,7 @@ static uint32_t get_eye_color(UiFaceState state) {
         case UI_FACE_CONNECTING:
             return COLOR_CYAN;
         case UI_FACE_ERROR:
+        case UI_FACE_ERROR_SPEAKING:
             return COLOR_RED;
         case UI_FACE_IDLE:
         default:
@@ -164,7 +173,8 @@ static void update_blink(uint32_t now) {
 
 static void update_mouth(uint32_t now) {
     UiFaceToolIcon active_icon = s_tool_icon;
-    bool show_tool_icon = (active_icon != UI_FACE_TOOL_NONE) && ((int32_t)(s_tool_icon_until_ms - now) > 0);
+    bool error_active = is_error_face_state(s_state);
+    bool show_tool_icon = !error_active && (active_icon != UI_FACE_TOOL_NONE) && ((int32_t)(s_tool_icon_until_ms - now) > 0);
     if (!show_tool_icon && s_tool_icon != UI_FACE_TOOL_NONE) {
         s_tool_icon = UI_FACE_TOOL_NONE;
         active_icon = UI_FACE_TOOL_NONE;
@@ -199,6 +209,9 @@ static void update_mouth(uint32_t now) {
                     case UI_FACE_TOOL_IMAGE:
                         src = &icon_image;
                         break;
+                    case UI_FACE_TOOL_ERRORS:
+                        src = &icon_errors;
+                        break;
                     default:
                         break;
                 }
@@ -228,14 +241,15 @@ static void update_mouth(uint32_t now) {
     s_last_wave_ms = now;
 
     // Smooth audio amplitude envelope
-    float target = (s_state == UI_FACE_SPEAKING) ? s_mouth_level : 0.0f;
+    bool actively_speaking = is_speaking_face_state(s_state);
+    float target = actively_speaking ? s_mouth_level : 0.0f;
     if (target > s_smoothed_level) {
         s_smoothed_level = s_smoothed_level * 0.4f + target * 0.6f;  // Fast attack
     } else {
         s_smoothed_level = s_smoothed_level * 0.72f + target * 0.28f;  // Smooth decay
     }
 
-    bool show_mouth = (s_state == UI_FACE_SPEAKING) || (s_smoothed_level > 0.02f);
+    bool show_mouth = actively_speaking || (s_smoothed_level > 0.02f);
     if (!show_mouth) {
         for (int i = 0; i < MOUTH_BAR_COUNT; ++i) {
             if (s_mouth_bars[i]) {
@@ -262,7 +276,7 @@ static void update_mouth(uint32_t now) {
         float ripple = 0.55f + 0.45f * sinf(s_wave_phase + (float)i * 0.95f);
 
         float amp = s_smoothed_level;
-        if (amp < 0.08f && s_state == UI_FACE_SPEAKING) {
+        if (amp < 0.08f && actively_speaking) {
             amp = 0.08f;  // Keep subtle mouth line while actively speaking
         }
 
@@ -360,6 +374,11 @@ void ui_face_set_tool_icon(UiFaceToolIcon icon, uint32_t hold_ms) {
     s_tool_icon = icon;
 }
 
+void ui_face_clear_tool_icon() {
+    s_tool_icon = UI_FACE_TOOL_NONE;
+    s_tool_icon_until_ms = 0;
+}
+
 void ui_face_set_notification_indicator(bool visible) { s_notif_dot_visible = visible; }
 
 bool ui_face_show_image_rgb565(const uint16_t* pixels, uint16_t width, uint16_t height) {
@@ -406,7 +425,8 @@ void ui_face_update() {
     }
 
     uint32_t now = millis();
-    bool tool_active = (s_tool_icon != UI_FACE_TOOL_NONE) && ((int32_t)(s_tool_icon_until_ms - now) > 0);
+    bool error_active = is_error_face_state(s_state);
+    bool tool_active = !error_active && (s_tool_icon != UI_FACE_TOOL_NONE) && ((int32_t)(s_tool_icon_until_ms - now) > 0);
     uint32_t active_color = tool_active ? COLOR_CYAN : get_eye_color(s_state);
 
     if (s_image_overlay && s_image_view) {

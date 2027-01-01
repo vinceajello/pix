@@ -4,11 +4,12 @@
 #include <cstdint>
 
 enum UiFaceState {
-    UI_FACE_IDLE = 0,     // White blinking pixel eyes, no mouth
-    UI_FACE_CONNECTING,   // Cyan blinking pixel eyes
-    UI_FACE_LISTENING,    // Green blinking pixel eyes (agent listening)
-    UI_FACE_SPEAKING,     // Green blinking pixel eyes + animated sound-wave mouth
-    UI_FACE_ERROR         // Red pixel eyes
+    UI_FACE_IDLE = 0,        // White blinking pixel eyes, no mouth
+    UI_FACE_CONNECTING,      // Cyan blinking pixel eyes
+    UI_FACE_LISTENING,       // Green blinking pixel eyes (agent listening)
+    UI_FACE_SPEAKING,        // Green blinking pixel eyes + animated sound-wave mouth
+    UI_FACE_ERROR,           // Red blinking pixel eyes, no mouth
+    UI_FACE_ERROR_SPEAKING   // Red blinking pixel eyes + animated sound-wave mouth
 };
 
 enum UiFaceToolIcon {
@@ -20,7 +21,8 @@ enum UiFaceToolIcon {
     UI_FACE_TOOL_REMINDERS,
     UI_FACE_TOOL_TIMERS,
     UI_FACE_TOOL_NOTIFICATIONS,
-    UI_FACE_TOOL_IMAGE
+    UI_FACE_TOOL_IMAGE,
+    UI_FACE_TOOL_ERRORS
 };
 
 /**
@@ -45,6 +47,11 @@ void ui_face_set_mouth_level(float level);
  *        Thread-safe (applied on the next ui_face_update() tick).
  */
 void ui_face_set_tool_icon(UiFaceToolIcon icon, uint32_t hold_ms = 2000);
+
+/**
+ * @brief Immediately dismiss any active held tool icon at the mouth position.
+ */
+void ui_face_clear_tool_icon();
 
 /**
  * @brief Show or hide the small green notification indicator dot at the bottom of the screen.

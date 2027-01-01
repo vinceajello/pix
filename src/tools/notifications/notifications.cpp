@@ -15,6 +15,7 @@
 #include "libraries/tool_utils/tool_utils.h"
 #include "libraries/webtime/webtime.h"
 #include "llm/geminilive.h"
+#include "tools/errors/errors.h"
 #include "tools/reminders/reminders.h"
 #include "tools/timers/timers.h"
 #include "ui/face/ui_face.h"
@@ -41,6 +42,20 @@ static bool s_notif_initialized = false;
 static uint32_t s_next_id = 1;
 static const uint32_t WATCHDOG_INTERVAL_MS = 1000;
 static const uint32_t WATCHDOG_STACK_SIZE = 6144;
+static std::vector<String> s_reported_corrupt_files;
+static uint32_t s_last_wd_write_err_ms = 0;
+
+static void report_corrupt_schedule_file_once(const char* file, int line, const char* func, const String& path) {
+    for (const auto& p : s_reported_corrupt_files) {
+        if (p == path) return;
+    }
+    if (s_reported_corrupt_files.size() >= 16) {
+        s_reported_corrupt_files.erase(s_reported_corrupt_files.begin());
+    }
+    s_reported_corrupt_files.push_back(path);
+    errors_report("Notifications", file, line, func, 0,
+                  "Watchdog encountered corrupted JSON in scheduled file", path, false);
+}
 
 static void ensure_mutex() {
     if (s_notif_mutex == nullptr) {
@@ -218,6 +233,9 @@ static bool check_due_reminders(time_t now) {
                                 item.scheduled_date = rdate;
                                 due.push_back(item);
                             }
+                        } else {
+                            report_corrupt_schedule_file_once(__FILE__, __LINE__, __func__,
+                                                              String(REMINDERS_DIR_PATH) + "/" + fname);
                         }
                         if (doc) cJSON_Delete(doc);
                     }
@@ -240,6 +258,12 @@ static bool check_due_reminders(time_t now) {
         if (created) {
             remove_reminder(item.id);
             fired = true;
+        } else {
+            uint32_t now_ms = millis();
+            if (s_last_wd_write_err_ms == 0 || (now_ms - s_last_wd_write_err_ms > 60000)) {
+                s_last_wd_write_err_ms = now_ms;
+                PIX_REPORT_ERROR("Notifications", 0, "Watchdog failed to persist due reminder notification on SD", item.id);
+            }
         }
     }
     return fired;
@@ -276,6 +300,9 @@ static bool check_due_timers(time_t now) {
                                 item.scheduled_date = tdate;
                                 due.push_back(item);
                             }
+                        } else {
+                            report_corrupt_schedule_file_once(__FILE__, __LINE__, __func__,
+                                                              String(TIMERS_DIR_PATH) + "/" + fname);
                         }
                         if (doc) cJSON_Delete(doc);
                     }
@@ -298,6 +325,12 @@ static bool check_due_timers(time_t now) {
         if (created) {
             remove_timer(item.id);
             fired = true;
+        } else {
+            uint32_t now_ms = millis();
+            if (s_last_wd_write_err_ms == 0 || (now_ms - s_last_wd_write_err_ms > 60000)) {
+                s_last_wd_write_err_ms = now_ms;
+                PIX_REPORT_ERROR("Notifications", 0, "Watchdog failed to persist due timer notification on SD", item.id);
+            }
         }
     }
     return fired;
@@ -403,6 +436,7 @@ int notifications_count() {
 
 String read_notification(const String& notification_id) {
     if (!s_notif_initialized && !notifications_init()) {
+        PIX_REPORT_ERROR("Notifications", 0, "Notifications storage unavailable on SD card", NOTIFICATIONS_DIR_PATH);
         return "Error: notifications storage not initialized.";
     }
 
@@ -421,6 +455,7 @@ String read_notification(const String& notification_id) {
         if (!f || f.isDirectory()) {
             if (f) f.close();
             if (s_notif_mutex) xSemaphoreGive(s_notif_mutex);
+            PIX_REPORT_ERROR("Notifications", 0, "Failed to open notification file on SD card", path);
             return "Error: failed to read notification '" + clean_id + "'.";
         }
         String content;

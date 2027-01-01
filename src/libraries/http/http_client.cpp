@@ -9,6 +9,8 @@
 
 #include <cstring>
 
+#include "tools/errors/errors.h"
+
 namespace {
 
 static const char* CA_CERT_PATH = "/setup/cacert.pem";
@@ -281,12 +283,13 @@ bool http_request(const HttpRequestOptions& opts,
         char err_buf[128] = {0};
         int err = client.lastError(err_buf, sizeof(err_buf));
         size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-        Serial.printf("[%s] TLS connect to %s failed (err=%d: %s, free_internal=%u)\n",
-                      opts.log_tag ? opts.log_tag : "HTTP",
-                      opts.host,
-                      err,
-                      err_buf,
-                      (unsigned)free_int);
+        PIX_LOGF("[%s] TLS connect to %s:%u failed (err=%d: %s, free_internal=%u)\n",
+                 opts.log_tag ? opts.log_tag : "HTTP",
+                 opts.host,
+                 (unsigned)opts.port,
+                 err,
+                 err_buf,
+                 (unsigned)free_int);
         out_resp = String("TLS connect failed: ") + (err_buf[0] ? err_buf : String(err));
         return false;
     }
@@ -299,6 +302,8 @@ bool http_request(const HttpRequestOptions& opts,
     }
     if (!sent_ok) {
         client.stop();
+        PIX_LOGF("[%s] Failed sending HTTP %s %s to %s\n",
+                 opts.log_tag ? opts.log_tag : "HTTP", method, opts.path.c_str(), opts.host);
         out_resp = "Failed to send HTTP request";
         return false;
     }
@@ -309,6 +314,8 @@ bool http_request(const HttpRequestOptions& opts,
     String hdr_err;
     if (!parse_response_headers(client, opts.read_timeout_ms, out_code, chunked, content_length, hdr_err)) {
         client.stop();
+        PIX_LOGF("[%s] Header read failed on %s %s: %s\n",
+                 opts.log_tag ? opts.log_tag : "HTTP", method, opts.host, hdr_err.c_str());
         out_resp = hdr_err;
         return false;
     }
@@ -351,6 +358,10 @@ bool http_request(const HttpRequestOptions& opts,
     }
 
     client.stop();
+    if (out_code < 200 || out_code >= 300) {
+        PIX_LOGF("[%s] HTTP %s %s returned status %d\n",
+                 opts.log_tag ? opts.log_tag : "HTTP", method, opts.host, out_code);
+    }
     return (out_code >= 200 && out_code < 300);
 }
 
@@ -385,12 +396,13 @@ bool http_request_to_file(const HttpRequestOptions& opts,
         char err_buf[128] = {0};
         int err = client.lastError(err_buf, sizeof(err_buf));
         size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-        Serial.printf("[%s] TLS connect to %s failed (err=%d: %s, free_internal=%u)\n",
-                      opts.log_tag ? opts.log_tag : "HTTP",
-                      opts.host,
-                      err,
-                      err_buf,
-                      (unsigned)free_int);
+        PIX_LOGF("[%s] TLS connect to %s:%u failed (err=%d: %s, free_internal=%u)\n",
+                 opts.log_tag ? opts.log_tag : "HTTP",
+                 opts.host,
+                 (unsigned)opts.port,
+                 err,
+                 err_buf,
+                 (unsigned)free_int);
         out_err = String("TLS connect failed: ") + (err_buf[0] ? err_buf : String(err));
         return false;
     }
@@ -485,5 +497,10 @@ bool http_request_to_file(const HttpRequestOptions& opts,
     out_f.flush();
     out_f.close();
     client.stop();
+    if (!body_ok || out_code < 200 || out_code >= 300) {
+        PIX_LOGF("[%s] HTTP stream %s %s failed (code=%d, written=%u, err=%s)\n",
+                 opts.log_tag ? opts.log_tag : "HTTP", method, opts.host, out_code,
+                 (unsigned)out_bytes_written, out_err.c_str());
+    }
     return body_ok && (out_code >= 200 && out_code < 300);
 }

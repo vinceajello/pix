@@ -17,6 +17,7 @@
 #include "libraries/http/http_client.h"
 #include "libraries/tool_utils/tool_registry.h"
 #include "libraries/webtime/webtime.h"
+#include "tools/errors/errors.h"
 #include "tools/images/images.h"
 #include "tools/memory/memory_tools.h"
 #include "tools/notifications/notifications.h"
@@ -35,11 +36,21 @@ enum LiveState { LIVE_IDLE = 0, LIVE_CONNECTING, LIVE_ACTIVE, LIVE_ERROR };
 
 static volatile LiveState s_state = LIVE_IDLE;
 static volatile bool s_stop_requested = false;
+static volatile bool s_user_stop_requested = false;
 static volatile bool s_setup_complete = false;
 static volatile bool s_ai_speaking = false;
 static volatile uint32_t s_last_spk_active_ms = 0;
 static volatile float s_output_level = 0.0f;
 static const uint32_t ECHO_TAIL_COOLDOWN_MS = 220;  // Tight echo tail for faster turn-taking
+
+// Active error-speaking state machine (keeps eyes red while Pix speaks about an error)
+static volatile bool s_error_visual_active = false;
+static volatile bool s_error_awaiting_turn_complete = false;
+static volatile bool s_error_waiting_first_audio = false;
+static volatile bool s_error_turn_server_done = false;
+static volatile bool s_error_sent_from_pending = false;
+static volatile uint32_t s_error_sent_ms = 0;
+static volatile bool s_ws_session_error_reported = false;
 
 // ============================================================================
 // PSRAM Buffers & Audio Ring Buffer (16kHz Mono Playback)
@@ -93,11 +104,14 @@ struct ToolCallResult {
     String call_id;
     String fn_name;
     String result;
+    String trace_appendix;
+    bool had_error;
     bool stop_session;
 };
 
 static QueueHandle_t s_tool_req_q = nullptr;
 static QueueHandle_t s_tool_resp_q = nullptr;
+static QueueHandle_t s_error_inject_q = nullptr;
 static SemaphoreHandle_t s_cancel_mux = nullptr;
 static std::vector<String> s_cancelled_ids;
 static volatile uint32_t s_session_id = 0;
@@ -148,24 +162,37 @@ static void tool_worker_task_func(void* /*param*/) {
         res->session_id = req->session_id;
         res->call_id = req->call_id;
         res->fn_name = req->fn_name;
+        res->had_error = false;
         res->stop_session = false;
 
         if (is_call_cancelled(req->call_id)) {
-            Serial.printf("[GeminiLive] Skipping cancelled tool call: %s (id=%s)\n", req->fn_name.c_str(), req->call_id.c_str());
+            PIX_LOGF("[GeminiLive] Skipping cancelled tool call: %s (id=%s)\n", req->fn_name.c_str(), req->call_id.c_str());
             res->result = "Cancelled";
         } else {
             cJSON* args_obj = (req->args_json.length() > 0) ? cJSON_Parse(req->args_json.c_str()) : nullptr;
             bool stop_session = false;
+            errors_begin_tool_context();
             res->result = tool_registry_execute(req->fn_name.c_str(), args_obj, &stop_session);
-            res->stop_session = stop_session;
+            String trace_appendix;
+            res->had_error = errors_end_tool_context(trace_appendix);
+            if (res->had_error) {
+                res->trace_appendix = trace_appendix;
+                res->result += trace_appendix;
+                res->stop_session = false;  // Keep session alive so Pix speaks about the error
+            } else {
+                res->stop_session = stop_session;
+            }
             if (args_obj) cJSON_Delete(args_obj);
-            Serial.printf("[GeminiLive] ToolResult (%s): %s\n", req->fn_name.c_str(), res->result.c_str());
+            PIX_LOGF("[GeminiLive] ToolResult (%s): %s\n", req->fn_name.c_str(), res->result.c_str());
         }
 
         delete req;
 
         if (xQueueSend(s_tool_resp_q, &res, pdMS_TO_TICKS(5000)) != pdTRUE) {
-            Serial.println("[GeminiLive] Error: tool response queue full, dropping result.");
+            PIX_LOGLN("[GeminiLive] Error: tool response queue full, dropping result.");
+            if (res->had_error && res->trace_appendix.length() > 0) {
+                errors_requeue_unsent_trace(res->trace_appendix, !gemini_live_is_active());
+            }
             delete res;
         }
     }
@@ -371,8 +398,8 @@ static bool ws_send_frame(WiFiClientSecure& client, uint8_t opcode, const uint8_
         return false;
     }
     if (len + 16 > WS_MASK_BUF_SIZE) {
-        Serial.printf("[GeminiLive] Error: ws_send_frame overflow (len=%u, max=%u)\n",
-                      (unsigned)len, (unsigned)(WS_MASK_BUF_SIZE - 16));
+        PIX_LOGF("[GeminiLive] Error: ws_send_frame overflow (len=%u, max=%u)\n",
+                 (unsigned)len, (unsigned)(WS_MASK_BUF_SIZE - 16));
         return false;
     }
 
@@ -423,7 +450,8 @@ static bool ws_send_frame(WiFiClientSecure& client, uint8_t opcode, const uint8_
 
 static bool ws_connect(WiFiClientSecure& client, const char* host, uint16_t port, const String& path) {
     if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[GeminiLive] Error: WiFi not connected!");
+        s_ws_session_error_reported = true;
+        PIX_REPORT_SESSION_ERROR("GeminiLive", 0, "Cannot connect to Gemini Live: Wi-Fi is not connected", host);
         return false;
     }
 
@@ -433,7 +461,11 @@ static bool ws_connect(WiFiClientSecure& client, const char* host, uint16_t port
     client.setTimeout(5);
 
     if (!client.connect(host, port, 6000)) {
-        Serial.println("[GeminiLive] TLS connect failed");
+        char err_buf[128] = {0};
+        int tls_err = client.lastError(err_buf, sizeof(err_buf));
+        s_ws_session_error_reported = true;
+        PIX_REPORT_SESSION_ERROR("GeminiLive", tls_err, "TLS handshake with Gemini Live server failed",
+                                 err_buf[0] ? String(err_buf) : String("Host: ") + host);
         return false;
     }
 
@@ -458,13 +490,20 @@ static bool ws_connect(WiFiClientSecure& client, const char* host, uint16_t port
 
     char line[256];
     if (!ws_read_line(client, line, sizeof(line), 5000)) {
-        Serial.println("[GeminiLive] Handshake timeout");
         client.stop();
+        if (!s_stop_requested) {
+            s_ws_session_error_reported = true;
+            PIX_REPORT_SESSION_ERROR("GeminiLive", 0, "Gemini Live WebSocket upgrade handshake timed out", host);
+        }
         return false;
     }
     if (strstr(line, "101") == nullptr) {
-        Serial.printf("[GeminiLive] WebSocket upgrade failed: %s\n", line);
+        int http_code = 0;
+        const char* sp = strchr(line, ' ');
+        if (sp) http_code = atoi(sp + 1);
         client.stop();
+        s_ws_session_error_reported = true;
+        PIX_REPORT_SESSION_ERROR("GeminiLive", http_code, "Gemini Live WebSocket upgrade rejected", line);
         return false;
     }
 
@@ -472,7 +511,7 @@ static bool ws_connect(WiFiClientSecure& client, const char* host, uint16_t port
         if (line[0] == '\0') break;
     }
 
-    Serial.printf("[GeminiLive] WebSocket ready in %u ms\n", (unsigned)(millis() - t0));
+    PIX_LOGF("[GeminiLive] WebSocket ready in %u ms\n", (unsigned)(millis() - t0));
     return true;
 }
 
@@ -480,7 +519,46 @@ static bool ws_connect(WiFiClientSecure& client, const char* host, uint16_t port
 // Gemini Live JSON Protocol Handlers
 // ============================================================================
 
-static void send_single_tool_response(WiFiClientSecure& client, const char* call_id, const char* fn_name, const char* result_str) {
+static void activate_error_turn_tracking(bool from_pending) {
+    s_error_visual_active = true;
+    s_error_awaiting_turn_complete = true;
+    s_error_waiting_first_audio = true;
+    s_error_turn_server_done = false;
+    if (from_pending) {
+        s_error_sent_from_pending = true;
+    }
+    s_error_sent_ms = millis();
+}
+
+static bool send_client_text_turn(WiFiClientSecure& client, const String& text) {
+    if (text.length() == 0 || s_stop_requested || !client.connected()) {
+        return false;
+    }
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON* cc = cJSON_AddObjectToObject(root, "clientContent");
+    cJSON* turns = cJSON_AddArrayToObject(cc, "turns");
+    cJSON* turn = cJSON_CreateObject();
+    cJSON_AddStringToObject(turn, "role", "user");
+    cJSON* parts = cJSON_AddArrayToObject(turn, "parts");
+    cJSON* part = cJSON_CreateObject();
+    cJSON_AddStringToObject(part, "text", text.c_str());
+    cJSON_AddItemToArray(parts, part);
+    cJSON_AddItemToArray(turns, turn);
+    cJSON_AddBoolToObject(cc, "turnComplete", true);
+
+    char* json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!json_str) {
+        return false;
+    }
+
+    bool sent = ws_send_frame(client, 0x1, reinterpret_cast<const uint8_t*>(json_str), strlen(json_str));
+    cJSON_free(json_str);
+    return sent;
+}
+
+static bool send_single_tool_response(WiFiClientSecure& client, const char* call_id, const char* fn_name, const char* result_str) {
     cJSON* resp_root = cJSON_CreateObject();
     cJSON* tool_resp = cJSON_AddObjectToObject(resp_root, "toolResponse");
     cJSON* fn_resps = cJSON_AddArrayToObject(tool_resp, "functionResponses");
@@ -492,14 +570,16 @@ static void send_single_tool_response(WiFiClientSecure& client, const char* call
     cJSON_AddStringToObject(resp_payload, "result", result_str ? result_str : "");
     cJSON_AddItemToArray(fn_resps, resp_item);
 
+    bool sent = false;
     char* resp_json = cJSON_PrintUnformatted(resp_root);
     cJSON_Delete(resp_root);
     if (resp_json) {
         if (!s_stop_requested) {
-            ws_send_frame(client, 0x1, (const uint8_t*)resp_json, strlen(resp_json));
+            sent = ws_send_frame(client, 0x1, (const uint8_t*)resp_json, strlen(resp_json));
         }
         cJSON_free(resp_json);
     }
+    return sent;
 }
 
 static void handle_gemini_message(WiFiClientSecure& client, const char* json_str, size_t len) {
@@ -511,8 +591,24 @@ static void handle_gemini_message(WiFiClientSecure& client, const char* json_str
     if (cJSON_GetObjectItem(root, "setupComplete") != nullptr) {
         s_setup_complete = true;
         s_state = LIVE_ACTIVE;
-        Serial.println("[GeminiLive] Session ready (setupComplete)");
-        audio_beep(1800, 25);
+        PIX_LOGLN("[GeminiLive] Session ready (setupComplete)");
+
+        // If errors were queued while idle (or from a dropped session), switch eyes back to red
+        // and immediately send clientContent so Pix speaks first without waiting for user audio.
+        if (errors_has_pending()) {
+            String pending_prompt = errors_build_pending_prompt();
+            if (pending_prompt.length() > 0) {
+                activate_error_turn_tracking(true);
+                if (send_client_text_turn(client, pending_prompt)) {
+                    PIX_LOGLN("[GeminiLive] Dispatched queued error trace(s) to Gemini Live");
+                } else {
+                    s_error_awaiting_turn_complete = false;
+                    s_error_waiting_first_audio = false;
+                }
+            }
+        } else {
+            audio_beep(1800, 25);
+        }
     }
 
     // Handle Tool Calls from Gemini asynchronously via FreeRTOS worker queue
@@ -540,8 +636,8 @@ static void handle_gemini_message(WiFiClientSecure& client, const char* json_str
                     }
                 }
 
-                Serial.printf("[GeminiLive] ToolCall: %s (id=%s)\n", fn_name, call_id);
-                Serial.printf("[GeminiLive] ToolArgs (%s): %s\n", fn_name, args_serialized.c_str());
+                PIX_LOGF("[GeminiLive] ToolCall: %s (id=%s)\n", fn_name, call_id);
+                PIX_LOGF("[GeminiLive] ToolArgs (%s): %s\n", fn_name, args_serialized.c_str());
 
                 auto* req = new ToolCallRequest();
                 req->session_id = s_session_id;
@@ -553,8 +649,13 @@ static void handle_gemini_message(WiFiClientSecure& client, const char* json_str
                     s_pending_tool_calls = s_pending_tool_calls + 1;
                 } else {
                     delete req;
-                    Serial.printf("[GeminiLive] Error: tool queue full for %s\n", fn_name);
-                    send_single_tool_response(client, call_id, fn_name, "Error: tool worker queue is full.");
+                    errors_begin_tool_context();
+                    PIX_REPORT_ERROR("GeminiLive", 0, "Tool worker queue overflow", String("Tool: ") + fn_name);
+                    String trace_appendix;
+                    errors_end_tool_context(trace_appendix);
+                    String err_resp = String("Error: tool worker queue is full.") + trace_appendix;
+                    activate_error_turn_tracking(false);
+                    send_single_tool_response(client, call_id, fn_name, err_resp.c_str());
                 }
             }
         }
@@ -592,9 +693,13 @@ static void handle_gemini_message(WiFiClientSecure& client, const char* json_str
     if (server_content && cJSON_IsObject(server_content)) {
         cJSON* interrupted = cJSON_GetObjectItem(server_content, "interrupted");
         if (interrupted && cJSON_IsTrue(interrupted)) {
-            Serial.println("[GeminiLive] Barge-in! Flushing speaker buffer.");
+            PIX_LOGLN("[GeminiLive] Barge-in! Flushing speaker buffer.");
             ring_clear();
             s_ai_speaking = false;
+            if (s_error_awaiting_turn_complete) {
+                s_error_waiting_first_audio = false;
+                s_error_turn_server_done = true;
+            }
         }
 
         cJSON* model_turn = cJSON_GetObjectItem(server_content, "modelTurn");
@@ -618,6 +723,7 @@ static void handle_gemini_message(WiFiClientSecure& client, const char* json_str
                                                                (const unsigned char*)b64, b64_len);
                                 if (rc == 0 && decoded_len >= 2) {
                                     s_ai_speaking = true;
+                                    s_error_waiting_first_audio = false;
                                     s_last_spk_active_ms = millis();
                                     push_24k_pcm_to_speaker(s_pcm_decode_buf, decoded_len / sizeof(int16_t));
                                 }
@@ -631,14 +737,27 @@ static void handle_gemini_message(WiFiClientSecure& client, const char* json_str
         cJSON* turn_complete = cJSON_GetObjectItem(server_content, "turnComplete");
         if (turn_complete && cJSON_IsTrue(turn_complete)) {
             s_ai_speaking = false;
+            if (s_error_awaiting_turn_complete) {
+                s_error_waiting_first_audio = false;
+                s_error_turn_server_done = true;
+            }
         }
     }
 
     cJSON* err_obj = cJSON_GetObjectItem(root, "error");
     if (err_obj && cJSON_IsObject(err_obj)) {
         cJSON* msg = cJSON_GetObjectItem(err_obj, "message");
+        cJSON* code_obj = cJSON_GetObjectItem(err_obj, "code");
+        int err_code = (code_obj && cJSON_IsNumber(code_obj)) ? code_obj->valueint : 0;
         const char* err_str = (msg && cJSON_IsString(msg) && msg->valuestring) ? msg->valuestring : "API error";
-        Serial.printf("[GeminiLive] Server error: %s\n", err_str);
+        char* raw_err = cJSON_PrintUnformatted(err_obj);
+        String details = raw_err ? String(raw_err) : String("");
+        if (raw_err) cJSON_free(raw_err);
+
+        if (!s_ws_session_error_reported) {
+            s_ws_session_error_reported = true;
+            PIX_REPORT_SESSION_ERROR("GeminiLive", err_code, String("Gemini Live API error: ") + err_str, details);
+        }
         s_state = LIVE_ERROR;
         s_stop_requested = true;
     }
@@ -708,6 +827,10 @@ static void ws_task_func(void* param) {
     full_instruction += (mem_text.length() > 0) ? mem_text : "(empty)";
     full_instruction += "\n";
     tool_registry_append_prompts(full_instruction);
+    full_instruction += "\n[Error Reporting]: Whenever a tool response or user turn contains a [SYSTEM ERROR TRACE ...], "
+                        "explain calmly and concisely to the user what failed and why (1-3 short spoken sentences, HAL-9000 style). "
+                        "Do not read raw memory numbers, file paths, or line numbers aloud unless the user asks, and use the trace "
+                        "details to answer follow-up debugging questions.";
     if (notifications_count() > 0) {
         full_instruction += "\n\n[Pending Notifications]:\n";
         full_instruction += read_notification();
@@ -747,8 +870,15 @@ static void ws_task_func(void* param) {
     if (setup_json) {
         size_t setup_len = strlen(setup_json);
         bool sent = ws_send_frame(client, 0x1, (const uint8_t*)setup_json, setup_len);
-        Serial.printf("[GeminiLive] Setup sent (%u bytes, %d function tools, ok=%d)\n", (unsigned)setup_len, tool_decl_count, sent ? 1 : 0);
+        PIX_LOGF("[GeminiLive] Setup sent (%u bytes, %d function tools, ok=%d)\n", (unsigned)setup_len, tool_decl_count, sent ? 1 : 0);
         cJSON_free(setup_json);
+        if (!sent && !s_stop_requested) {
+            s_ws_session_error_reported = true;
+            PIX_REPORT_SESSION_ERROR("GeminiLive", 0, "Failed to transmit Gemini Live setup payload",
+                                     "Payload size: " + String((unsigned)setup_len) + " bytes");
+            s_state = LIVE_ERROR;
+            s_stop_requested = true;
+        }
     }
 
     size_t rx_accum_len = 0;
@@ -759,7 +889,9 @@ static void ws_task_func(void* param) {
 
     while (!s_stop_requested && client.connected()) {
         if (!s_setup_complete && (millis() - setup_sent_ms > 8000)) {
-            Serial.println("[GeminiLive] Timeout waiting for setupComplete");
+            s_ws_session_error_reported = true;
+            PIX_REPORT_SESSION_ERROR("GeminiLive", 0, "Timed out waiting for Gemini Live setupComplete",
+                                     "Model: " + s_model);
             s_state = LIVE_ERROR;
             break;
         }
@@ -810,8 +942,16 @@ static void ws_task_func(void* param) {
                     } else if (close_code == 1011) {
                         hint = " [Gemini Live backend internal error — not an ESP32/tool error]";
                     }
-                    Serial.printf("[GeminiLive] Server closed WebSocket (code=%u, reason=%s)%s\n", close_code, close_reason, hint);
+                    PIX_LOGF("[GeminiLive] Server closed WebSocket (code=%u, reason=%s)%s\n", close_code, close_reason, hint);
                     if (close_code != 1000) {
+                        if (!s_ws_session_error_reported) {
+                            s_ws_session_error_reported = true;
+                            String detail = String("Close code ") + String(close_code);
+                            if (close_reason[0] != '\0') detail += String(": ") + close_reason;
+                            if (hint[0] != '\0') detail += hint;
+                            PIX_REPORT_SESSION_ERROR("GeminiLive", (int)close_code,
+                                                     "Gemini Live WebSocket closed unexpectedly by server", detail);
+                        }
                         s_state = LIVE_ERROR;
                     }
                     s_stop_requested = true;
@@ -863,6 +1003,9 @@ static void ws_task_func(void* param) {
         while (s_tool_resp_q && xQueueReceive(s_tool_resp_q, &tool_res, 0) == pdTRUE) {
             if (!tool_res) continue;
             if (tool_res->session_id != s_session_id) {
+                if (tool_res->had_error && tool_res->trace_appendix.length() > 0) {
+                    errors_requeue_unsent_trace(tool_res->trace_appendix, !gemini_live_is_active());
+                }
                 delete tool_res;
                 continue;
             }
@@ -873,17 +1016,44 @@ static void ws_task_func(void* param) {
                 ring_clear();
                 s_ai_speaking = false;
                 s_stop_requested = true;
-                Serial.println("[GeminiLive] Image displayed — stopping session.");
-            } else if (!is_call_cancelled(tool_res->call_id) && !s_stop_requested) {
-                send_single_tool_response(client, tool_res->call_id.c_str(), tool_res->fn_name.c_str(), tool_res->result.c_str());
+                PIX_LOGLN("[GeminiLive] Image displayed — stopping session.");
+            } else if (!is_call_cancelled(tool_res->call_id) && !s_stop_requested && client.connected()) {
+                if (tool_res->had_error) {
+                    activate_error_turn_tracking(false);
+                }
+                if (!send_single_tool_response(client, tool_res->call_id.c_str(), tool_res->fn_name.c_str(), tool_res->result.c_str())) {
+                    if (tool_res->had_error && tool_res->trace_appendix.length() > 0) {
+                        errors_requeue_unsent_trace(tool_res->trace_appendix, false);
+                    }
+                }
+            } else if (tool_res->had_error && tool_res->trace_appendix.length() > 0) {
+                errors_requeue_unsent_trace(tool_res->trace_appendix, false);
             }
             delete tool_res;
         }
 
-        // 3. Capture & stream 16kHz PCM16 in 32ms packets (muted while AI speaks or tool calls are in flight)
+        // 2b. Drain asynchronously injected background error prompts once setupComplete & idle between turns
+        if (s_setup_complete && !s_stop_requested && client.connected() &&
+            s_pending_tool_calls == 0 && !s_ai_speaking && s_error_inject_q != nullptr) {
+            String* injected_prompt = nullptr;
+            if (xQueueReceive(s_error_inject_q, &injected_prompt, 0) == pdTRUE && injected_prompt != nullptr) {
+                activate_error_turn_tracking(false);
+                if (!send_client_text_turn(client, *injected_prompt)) {
+                    errors_requeue_unsent_trace(*injected_prompt, false);
+                } else {
+                    PIX_LOGLN("[GeminiLive] Injected async runtime error trace into active session");
+                }
+                delete injected_prompt;
+            }
+        }
+
+        // 3. Capture & stream 16kHz PCM16 in 32ms packets (muted while AI speaks, tool calls run, or error speech starts)
         if (s_setup_complete && !s_stop_requested) {
             uint32_t now_ms = millis();
-            bool mic_muted = (s_pending_tool_calls > 0) || s_ai_speaking || (s_ring_count > 0) ||
+            if (s_error_waiting_first_audio && s_error_sent_ms != 0 && (now_ms - s_error_sent_ms > 6000)) {
+                s_error_waiting_first_audio = false;
+            }
+            bool mic_muted = (s_pending_tool_calls > 0) || s_error_waiting_first_audio || s_ai_speaking || (s_ring_count > 0) ||
                              (s_last_spk_active_ms != 0 && (now_ms - s_last_spk_active_ms < ECHO_TAIL_COOLDOWN_MS));
 
             if (mic_muted != was_muted) {
@@ -928,9 +1098,34 @@ static void ws_task_func(void* param) {
         }
     }
 
+    if (!s_stop_requested && !client.connected() && !s_ws_session_error_reported) {
+        s_ws_session_error_reported = true;
+        String wifi_state = (WiFi.status() == WL_CONNECTED)
+                                ? ("Wi-Fi connected, RSSI " + String(WiFi.RSSI()) + " dBm")
+                                : String("Wi-Fi disconnected");
+        PIX_REPORT_SESSION_ERROR("GeminiLive", 0, "Gemini Live WebSocket connection dropped unexpectedly", wifi_state);
+        s_state = LIVE_ERROR;
+    }
+
     if (client.connected()) {
         ws_send_frame(client, 0x8, nullptr, 0);
         client.stop();
+    }
+
+    // Drain any remaining injected error prompts back to the pending queue so nothing is lost on disconnect
+    if (s_error_inject_q != nullptr) {
+        String* leftover = nullptr;
+        while (xQueueReceive(s_error_inject_q, &leftover, 0) == pdTRUE) {
+            if (leftover) {
+                errors_requeue_unsent_trace(*leftover, false);
+                delete leftover;
+            }
+        }
+    }
+
+    // If user manually stopped the session while Pix was speaking a pending error, consider it acknowledged
+    if (s_user_stop_requested && s_error_sent_from_pending && s_setup_complete) {
+        errors_clear_pending();
     }
 
     ring_clear();
@@ -938,6 +1133,11 @@ static void ws_task_func(void* param) {
     if (s_state != LIVE_ERROR) {
         s_state = LIVE_IDLE;
     }
+    s_error_visual_active = false;
+    s_error_awaiting_turn_complete = false;
+    s_error_waiting_first_audio = false;
+    s_error_turn_server_done = false;
+    s_error_sent_from_pending = false;
     s_ai_speaking = false;
     s_setup_complete = false;
     s_tasks_running = false;
@@ -970,6 +1170,7 @@ bool gemini_live_init(const String& api_key, const String& model, const String& 
 
     if (!s_tool_req_q) s_tool_req_q = xQueueCreate(8, sizeof(ToolCallRequest*));
     if (!s_tool_resp_q) s_tool_resp_q = xQueueCreate(8, sizeof(ToolCallResult*));
+    if (!s_error_inject_q) s_error_inject_q = xQueueCreate(4, sizeof(String*));
     if (!s_cancel_mux) s_cancel_mux = xSemaphoreCreateMutex();
     if (!s_tool_worker_task && s_tool_req_q && s_tool_resp_q) {
         xTaskCreatePinnedToCore(tool_worker_task_func, "tool_worker", 16384, NULL, 1, &s_tool_worker_task, 0);
@@ -980,7 +1181,7 @@ bool gemini_live_init(const String& api_key, const String& model, const String& 
     }
 
     bool alloc_ok = s_ws_rx_buf && s_ws_tx_buf && s_ws_mask_buf && s_pcm_decode_buf && s_pcm_resample_buf && s_mic_accum_buf && s_ring_buf &&
-                    s_tool_req_q && s_tool_resp_q && s_tool_worker_task;
+                    s_tool_req_q && s_tool_resp_q && s_error_inject_q && s_tool_worker_task;
 
     Serial.printf("[GeminiLive] Initialized. Model: %s, Voice: %s, Buffers: %s\n", s_model.c_str(),
                   s_voice.length() > 0 ? s_voice.c_str() : "default", alloc_ok ? "OK" : "FAIL");
@@ -994,6 +1195,8 @@ bool gemini_live_start() {
     }
     if (s_api_key.length() == 0) {
         s_state = LIVE_ERROR;
+        PIX_REPORT_SESSION_ERROR("GeminiLive", 0, "Cannot start Gemini Live: GEMINI_API_KEY is empty",
+                                 "Check /setup/setup.txt on microSD");
         return false;
     }
 
@@ -1008,8 +1211,16 @@ bool gemini_live_start() {
         }
     }
     s_stop_requested = false;
+    s_user_stop_requested = false;
     s_setup_complete = false;
     s_ai_speaking = false;
+    s_error_visual_active = false;
+    s_error_awaiting_turn_complete = false;
+    s_error_waiting_first_audio = false;
+    s_error_turn_server_done = false;
+    s_error_sent_from_pending = false;
+    s_error_sent_ms = 0;
+    s_ws_session_error_reported = false;
     s_last_spk_active_ms = 0;
     s_tasks_running = true;
     s_state = LIVE_CONNECTING;
@@ -1020,6 +1231,7 @@ bool gemini_live_start() {
         s_stop_requested = true;
         s_tasks_running = false;
         s_state = LIVE_ERROR;
+        PIX_REPORT_SESSION_ERROR("GeminiLive", 0, "Failed to allocate FreeRTOS task for Gemini Live WebSocket", "");
         return false;
     }
     return true;
@@ -1029,6 +1241,7 @@ void gemini_live_stop() {
     if (!s_tasks_running && s_state == LIVE_IDLE) {
         return;
     }
+    s_user_stop_requested = true;
     s_stop_requested = true;
     ring_clear();
     audio_beep(1200, 25);
@@ -1043,6 +1256,29 @@ void gemini_live_toggle() {
 }
 
 bool gemini_live_is_active() { return (s_state == LIVE_CONNECTING || s_state == LIVE_ACTIVE || s_tasks_running); }
+
+bool gemini_live_is_ready() { return (s_state == LIVE_ACTIVE && s_setup_complete && !s_stop_requested); }
+
+void gemini_live_notify_tool_error() {
+    if (s_state == LIVE_ACTIVE && !s_stop_requested) {
+        s_error_visual_active = true;
+        s_error_sent_ms = millis();
+    }
+}
+
+bool gemini_live_inject_error_prompt(const String& prompt) {
+    if (!gemini_live_is_ready() || s_error_inject_q == nullptr || prompt.length() == 0) {
+        return false;
+    }
+    String* copy = new String(prompt);
+    if (xQueueSend(s_error_inject_q, &copy, 0) != pdTRUE) {
+        delete copy;
+        return false;
+    }
+    s_error_visual_active = true;
+    s_error_sent_ms = millis();
+    return true;
+}
 
 void gemini_live_update() {
     bool pressed = button_boot_is_pressed();
@@ -1064,9 +1300,29 @@ void gemini_live_update() {
             break;
 
         case LIVE_ACTIVE: {
-            bool speaking =
-                s_ai_speaking || (s_ring_count > 0) || (s_last_spk_active_ms != 0 && (now - s_last_spk_active_ms < ECHO_TAIL_COOLDOWN_MS));
-            if (speaking) {
+            if (s_error_visual_active) {
+                bool timed_out = (s_error_sent_ms != 0) && (now - s_error_sent_ms > 25000) && !speaking && (s_pending_tool_calls == 0);
+                if ((s_error_turn_server_done && !speaking) || timed_out) {
+                    if (s_error_sent_from_pending) {
+                        errors_clear_pending();
+                        s_error_sent_from_pending = false;
+                    }
+                    s_error_visual_active = false;
+                    s_error_awaiting_turn_complete = false;
+                    s_error_waiting_first_audio = false;
+                    s_error_turn_server_done = false;
+                }
+            }
+
+            if (s_error_visual_active) {
+                if (speaking) {
+                    ui_face_set_state(UI_FACE_ERROR_SPEAKING);
+                    ui_face_set_mouth_level(s_output_level);
+                } else {
+                    ui_face_set_state(UI_FACE_ERROR);
+                    ui_face_set_mouth_level(0.0f);
+                }
+            } else if (speaking) {
                 ui_face_set_state(UI_FACE_SPEAKING);
                 ui_face_set_mouth_level(s_output_level);
             } else {
@@ -1077,13 +1333,13 @@ void gemini_live_update() {
         }
 
         case LIVE_ERROR:
-            ui_face_set_state(UI_FACE_ERROR);
-            ui_face_set_mouth_level(0.0f);
-            break;
-
         case LIVE_IDLE:
         default:
-            ui_face_set_state(UI_FACE_IDLE);
+            if (errors_has_pending() || s_state == LIVE_ERROR) {
+                ui_face_set_state(UI_FACE_ERROR);
+            } else {
+                ui_face_set_state(UI_FACE_IDLE);
+            }
             ui_face_set_mouth_level(0.0f);
             break;
     }

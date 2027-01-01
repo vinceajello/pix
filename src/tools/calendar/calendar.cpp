@@ -9,6 +9,7 @@
 #include "libraries/tool_utils/tool_registry.h"
 #include "libraries/tool_utils/tool_utils.h"
 #include "libraries/webtime/webtime.h"
+#include "tools/errors/errors.h"
 
 namespace {
 
@@ -135,7 +136,7 @@ static bool refresh_access_token() {
     int code = -1;
     String resp;
     if (!https_request("POST", OAUTH_HOST, OAUTH_PATH, "", "application/x-www-form-urlencoded", body, code, resp)) {
-        Serial.printf("[Calendar] OAuth token refresh failed (HTTP %d): %s\n", code, resp.c_str());
+        PIX_LOGF("[Calendar] OAuth token refresh failed (HTTP %d): %s\n", code, resp.c_str());
         s_access_token = "";
         s_token_ttl_ms = 0;
         return false;
@@ -143,7 +144,7 @@ static bool refresh_access_token() {
 
     cJSON* json = cJSON_Parse(resp.c_str());
     if (!json) {
-        Serial.println("[Calendar] Failed to parse OAuth token JSON.");
+        PIX_LOGLN("[Calendar] Failed to parse OAuth token JSON.");
         return false;
     }
 
@@ -151,7 +152,7 @@ static bool refresh_access_token() {
     cJSON* exp = cJSON_GetObjectItem(json, "expires_in");
     if (!tok || !cJSON_IsString(tok) || !tok->valuestring) {
         cJSON_Delete(json);
-        Serial.println("[Calendar] OAuth response missing access_token.");
+        PIX_LOGLN("[Calendar] OAuth response missing access_token.");
         return false;
     }
 
@@ -306,6 +307,7 @@ String list_events(const String& time_min,
                    const String& query,
                    const String& calendar_id) {
     if (!s_configured) {
+        PIX_REPORT_ERROR("Calendar", 0, "Google Calendar tools called while not configured", "Missing OAuth credentials in setup.txt");
         return "Error: Google Calendar tools are not configured.";
     }
 
@@ -345,11 +347,14 @@ String list_events(const String& time_min,
     if (s_cal_mutex) xSemaphoreGive(s_cal_mutex);
 
     if (!ok) {
-        return (code > 0) ? extract_api_error(code, resp) : resp;
+        String err_msg = (code > 0) ? extract_api_error(code, resp) : resp;
+        PIX_REPORT_ERROR("Calendar", code, "Google Calendar list_events request failed", err_msg + " | URL: " + url);
+        return err_msg;
     }
 
     cJSON* json = cJSON_Parse(resp.c_str());
     if (!json) {
+        PIX_REPORT_ERROR("Calendar", 0, "Failed to parse Google Calendar list_events JSON response", resp.substring(0, 200));
         return "Error: failed to parse calendar events response.";
     }
 
@@ -379,6 +384,7 @@ String create_event(const String& summary,
                     const String& timezone,
                     const String& calendar_id) {
     if (!s_configured) {
+        PIX_REPORT_ERROR("Calendar", 0, "Google Calendar tools called while not configured", "Missing OAuth credentials in setup.txt");
         return "Error: Google Calendar tools are not configured.";
     }
     if (summary.length() == 0 || start_time.length() == 0 || end_time.length() == 0) {
@@ -402,6 +408,7 @@ String create_event(const String& summary,
     char* body_str = cJSON_PrintUnformatted(body_obj);
     cJSON_Delete(body_obj);
     if (!body_str) {
+        PIX_REPORT_ERROR("Calendar", 0, "Failed to serialize create_event JSON payload", summary);
         return "Error: failed to serialize event JSON.";
     }
     String body(body_str);
@@ -419,7 +426,9 @@ String create_event(const String& summary,
     if (s_cal_mutex) xSemaphoreGive(s_cal_mutex);
 
     if (!ok) {
-        return (code > 0) ? extract_api_error(code, resp) : resp;
+        String err_msg = (code > 0) ? extract_api_error(code, resp) : resp;
+        PIX_REPORT_ERROR("Calendar", code, "Google Calendar create_event request failed", err_msg);
+        return err_msg;
     }
 
     cJSON* json = cJSON_Parse(resp.c_str());
@@ -441,6 +450,7 @@ String update_event(const String& event_id,
                     const String& timezone,
                     const String& calendar_id) {
     if (!s_configured) {
+        PIX_REPORT_ERROR("Calendar", 0, "Google Calendar tools called while not configured", "Missing OAuth credentials in setup.txt");
         return "Error: Google Calendar tools are not configured.";
     }
     if (event_id.length() == 0) {
@@ -482,6 +492,7 @@ String update_event(const String& event_id,
     char* body_str = cJSON_PrintUnformatted(body_obj);
     cJSON_Delete(body_obj);
     if (!body_str) {
+        PIX_REPORT_ERROR("Calendar", 0, "Failed to serialize update_event JSON payload", event_id);
         return "Error: failed to serialize event update JSON.";
     }
     String body(body_str);
@@ -499,7 +510,9 @@ String update_event(const String& event_id,
     if (s_cal_mutex) xSemaphoreGive(s_cal_mutex);
 
     if (!ok) {
-        return (code > 0) ? extract_api_error(code, resp) : resp;
+        String err_msg = (code > 0) ? extract_api_error(code, resp) : resp;
+        PIX_REPORT_ERROR("Calendar", code, "Google Calendar update_event request failed", err_msg);
+        return err_msg;
     }
 
     cJSON* json = cJSON_Parse(resp.c_str());
@@ -517,6 +530,7 @@ String freebusy_query(const String& time_min,
                       const String& timezone,
                       const String& calendar_id) {
     if (!s_configured) {
+        PIX_REPORT_ERROR("Calendar", 0, "Google Calendar tools called while not configured", "Missing OAuth credentials in setup.txt");
         return "Error: Google Calendar tools are not configured.";
     }
     if (time_min.length() == 0 || time_max.length() == 0) {
@@ -540,6 +554,7 @@ String freebusy_query(const String& time_min,
     char* body_str = cJSON_PrintUnformatted(body_obj);
     cJSON_Delete(body_obj);
     if (!body_str) {
+        PIX_REPORT_ERROR("Calendar", 0, "Failed to serialize freebusy_query JSON payload", cal_id);
         return "Error: failed to serialize freebusy query JSON.";
     }
     String body(body_str);
@@ -557,11 +572,14 @@ String freebusy_query(const String& time_min,
     if (s_cal_mutex) xSemaphoreGive(s_cal_mutex);
 
     if (!ok) {
-        return (code > 0) ? extract_api_error(code, resp) : resp;
+        String err_msg = (code > 0) ? extract_api_error(code, resp) : resp;
+        PIX_REPORT_ERROR("Calendar", code, "Google Calendar freebusy_query request failed", err_msg);
+        return err_msg;
     }
 
     cJSON* json = cJSON_Parse(resp.c_str());
     if (!json) {
+        PIX_REPORT_ERROR("Calendar", 0, "Failed to parse Google Calendar freebusy JSON response", resp.substring(0, 200));
         return "Error: failed to parse freebusy response.";
     }
 
@@ -573,12 +591,17 @@ String freebusy_query(const String& time_min,
 
     if (!cal_entry || !cJSON_IsObject(cal_entry)) {
         cJSON_Delete(json);
+        PIX_REPORT_ERROR("Calendar", 0, "Calendar entry missing in Google Calendar freebusy response", cal_id);
         return "Error: calendar entry missing in freebusy response.";
     }
 
     cJSON* errs = cJSON_GetObjectItem(cal_entry, "errors");
     if (errs && cJSON_IsArray(errs) && cJSON_GetArraySize(errs) > 0) {
+        char* err_dump = cJSON_PrintUnformatted(errs);
+        String detail = err_dump ? String(err_dump) : cal_id;
+        if (err_dump) cJSON_free(err_dump);
         cJSON_Delete(json);
+        PIX_REPORT_ERROR("Calendar", 0, "Google Calendar returned freebusy lookup error", detail);
         return "Error: Google Calendar returned a freebusy lookup error for " + cal_id;
     }
 

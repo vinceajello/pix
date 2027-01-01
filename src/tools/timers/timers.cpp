@@ -10,6 +10,7 @@
 #include "libraries/tool_utils/tool_registry.h"
 #include "libraries/tool_utils/tool_utils.h"
 #include "libraries/webtime/webtime.h"
+#include "tools/errors/errors.h"
 
 namespace {
 
@@ -123,6 +124,7 @@ bool timers_init() {
 
 String add_timer(const String& timer_name, int duration_seconds, const String& timer_date) {
     if (!s_timers_initialized && !timers_init()) {
+        PIX_REPORT_ERROR("Timers", 0, "Timers SD storage not initialized", TIMERS_DIR_PATH);
         return "Error: timers storage not initialized.";
     }
 
@@ -135,11 +137,13 @@ String add_timer(const String& timer_name, int duration_seconds, const String& t
     String target_date;
     if (duration_seconds > 0) {
         if (!webtime_is_synced()) {
+            PIX_REPORT_ERROR("Timers", 0, "Cannot create relative timer because NTP system clock is not synced", name);
             return "Error: system clock is not synced yet, cannot compute timer target time.";
         }
         time_t target_epoch = time(nullptr) + duration_seconds;
         struct tm target_tm;
         if (!localtime_r(&target_epoch, &target_tm)) {
+            PIX_REPORT_ERROR("Timers", 0, "localtime_r failed while computing timer target timestamp", name);
             return "Error: failed to format target timer date.";
         }
         char buf[32];
@@ -169,6 +173,7 @@ String add_timer(const String& timer_name, int duration_seconds, const String& t
     cJSON_Delete(root);
     if (!json_str) {
         if (s_timers_mutex) xSemaphoreGive(s_timers_mutex);
+        PIX_REPORT_ERROR("Timers", 0, "Failed to serialize timer JSON", name);
         return "Error: failed to serialize timer JSON.";
     }
 
@@ -176,6 +181,7 @@ String add_timer(const String& timer_name, int duration_seconds, const String& t
     if (!f) {
         cJSON_free(json_str);
         if (s_timers_mutex) xSemaphoreGive(s_timers_mutex);
+        PIX_REPORT_ERROR("Timers", 0, "Failed to open timer file on SD card for writing", path);
         return "Error: failed to open timer file for writing.";
     }
 
@@ -188,6 +194,7 @@ String add_timer(const String& timer_name, int duration_seconds, const String& t
     if (s_timers_mutex) xSemaphoreGive(s_timers_mutex);
 
     if (written != len) {
+        PIX_REPORT_ERROR("Timers", 0, "Incomplete SD write while saving timer", path);
         return "Error: incomplete write while saving timer.";
     }
 
@@ -222,6 +229,7 @@ bool remove_timer(const String& timer_id) {
 
 String list_timers() {
     if (!s_timers_initialized && !timers_init()) {
+        PIX_REPORT_ERROR("Timers", 0, "Timers SD storage not initialized", TIMERS_DIR_PATH);
         return "Error: timers storage not initialized.";
     }
 

@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "tools/errors/errors.h"
+
 namespace {
 
 static const size_t MAX_TOOL_SUITES = 24;
@@ -88,7 +90,7 @@ String tool_registry_execute(const char* fn_name, cJSON* args, bool* out_stop_se
         *out_stop_session = suite->should_stop_session(fn_name, result);
     }
 
-    if (suite->icon != UI_FACE_TOOL_NONE) {
+    if (suite->icon != UI_FACE_TOOL_NONE && !errors_tool_context_had_error()) {
         ui_face_set_tool_icon(suite->icon, 1200);
     }
 

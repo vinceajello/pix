@@ -21,6 +21,7 @@
 #include "libraries/http/http_client.h"
 #include "libraries/tool_utils/tool_registry.h"
 #include "libraries/tool_utils/tool_utils.h"
+#include "tools/errors/errors.h"
 #include "ui/face/ui_face.h"
 
 namespace {
@@ -76,6 +77,7 @@ static volatile PendingState s_pending_state = PENDING_NONE;
 static volatile bool s_pending_cancel = false;
 static String s_pending_ext = ".png";
 static String s_pending_error = "";
+static volatile bool s_pending_error_reported = false;
 static volatile bool s_conv_task_running = false;
 
 static void ensure_mutex() {
@@ -302,14 +304,14 @@ static bool try_show_from_cache(const String& id) {
 static bool decode_png_and_display(const uint8_t* raw, size_t raw_len, const String& cache_id = "", bool display_now = true) {
     PNG* png = static_cast<PNG*>(heap_caps_malloc(sizeof(PNG), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!png) {
-        Serial.println("[Images] Out of PSRAM for PNG decoder.");
+        PIX_LOGLN("[Images] Out of PSRAM for PNG decoder.");
         return false;
     }
     new (png) PNG();
 
     int rc = png->openRAM(const_cast<uint8_t*>(raw), (int)raw_len, png_draw_cb);
     if (rc != PNG_SUCCESS) {
-        Serial.printf("[Images] PNG openRAM failed (rc=%d)\n", rc);
+        PIX_LOGF("[Images] PNG openRAM failed (rc=%d)\n", rc);
         png->~PNG();
         heap_caps_free(png);
         return false;
@@ -335,7 +337,7 @@ static bool decode_png_and_display(const uint8_t* raw, size_t raw_len, const Str
         png->close();
         png->~PNG();
         heap_caps_free(png);
-        Serial.println("[Images] Out of PSRAM for PNG display/line buffer.");
+        PIX_LOGLN("[Images] Out of PSRAM for PNG display/line buffer.");
         return false;
     }
 
@@ -355,7 +357,7 @@ static bool decode_png_and_display(const uint8_t* raw, size_t raw_len, const Str
     heap_caps_free(line_buf);
 
     if (rc != PNG_SUCCESS) {
-        Serial.printf("[Images] PNG decode failed (rc=%d)\n", rc);
+        PIX_LOGF("[Images] PNG decode failed (rc=%d)\n", rc);
         heap_caps_free(out565);
         return false;
     }
@@ -449,7 +451,7 @@ static bool decode_jpeg_and_display(const uint8_t* raw, size_t raw_len, const St
     JDEC jd{};
     JRESULT res = jd_prepare(&jd, jpeg_in_func, work, work_sz, &ctx);
     if (res != JDR_OK || jd.width == 0 || jd.height == 0) {
-        Serial.printf("[Images] JPEG prepare failed (res=%d)\n", (int)res);
+        PIX_LOGF("[Images] JPEG prepare failed (res=%d)\n", (int)res);
         heap_caps_free(work);
         return false;
     }
@@ -472,7 +474,7 @@ static bool decode_jpeg_and_display(const uint8_t* raw, size_t raw_len, const St
     heap_caps_free(work);
 
     if (res != JDR_OK) {
-        Serial.printf("[Images] JPEG decomp failed (res=%d)\n", (int)res);
+        PIX_LOGF("[Images] JPEG decomp failed (res=%d)\n", (int)res);
         heap_caps_free(ctx.dst_buf);
         return false;
     }
@@ -495,7 +497,7 @@ static bool decode_and_display_buffer(const uint8_t* raw, size_t raw_len, const 
     if (raw[0] == 0xFF && raw[1] == 0xD8) {
         return decode_jpeg_and_display(raw, raw_len, cache_id, display_now);
     }
-    Serial.println("[Images] Unsupported image format (expected PNG or JPEG).");
+    PIX_LOGLN("[Images] Unsupported image format (expected PNG or JPEG).");
     return false;
 }
 
@@ -648,13 +650,21 @@ static void cleanup_pending_files() {
     if (SD_MMC.exists(pcache.c_str())) SD_MMC.remove(pcache.c_str());
 }
 
+static void fail_pending_conversion(const char* file, int line, const char* func, const String& reason) {
+    s_pending_error = reason;
+    s_pending_state = PENDING_ERROR;
+    if (!s_pending_cancel && !s_pending_error_reported) {
+        s_pending_error_reported = true;
+        errors_report("Images", file, line, func, 0, "Background image decoding/conversion failed", reason, false);
+    }
+}
+
 static void pending_convert_task(void* /*param*/) {
     uint32_t t0 = millis();
     File rf = SD_MMC.open(RESP_TMP_PATH, FILE_READ);
     if (!rf || rf.isDirectory()) {
         if (rf) rf.close();
-        s_pending_error = "Temporary response file missing.";
-        s_pending_state = PENDING_ERROR;
+        fail_pending_conversion(__FILE__, __LINE__, __func__, "Temporary response file missing on SD card.");
         s_conv_task_running = false;
         vTaskDelete(nullptr);
         return;
@@ -665,8 +675,7 @@ static void pending_convert_task(void* /*param*/) {
         if (!file_find_substr(rf, "\"inline_data\"")) {
             rf.close();
             SD_MMC.remove(RESP_TMP_PATH);
-            s_pending_error = "Model did not return an image.";
-            s_pending_state = PENDING_ERROR;
+            fail_pending_conversion(__FILE__, __LINE__, __func__, "Gemini image model response did not contain inlineData.");
             s_conv_task_running = false;
             vTaskDelete(nullptr);
             return;
@@ -686,8 +695,7 @@ static void pending_convert_task(void* /*param*/) {
     if (!file_find_substr(rf, "\"data\"")) {
         rf.close();
         SD_MMC.remove(RESP_TMP_PATH);
-        s_pending_error = "Model response missing image data field.";
-        s_pending_state = PENDING_ERROR;
+        fail_pending_conversion(__FILE__, __LINE__, __func__, "Gemini image model response missing base64 data field.");
         s_conv_task_running = false;
         vTaskDelete(nullptr);
         return;
@@ -713,8 +721,7 @@ static void pending_convert_task(void* /*param*/) {
         if (dec_buf) heap_caps_free(dec_buf);
         rf.close();
         cleanup_pending_files();
-        s_pending_error = "Out of PSRAM or SD error during background decode.";
-        s_pending_state = PENDING_ERROR;
+        fail_pending_conversion(__FILE__, __LINE__, __func__, "Out of PSRAM or SD write open failure during background decode.");
         s_conv_task_running = false;
         vTaskDelete(nullptr);
         return;
@@ -778,8 +785,7 @@ static void pending_convert_task(void* /*param*/) {
 
     if (!ok || total_dec == 0) {
         cleanup_pending_files();
-        s_pending_error = "Failed to base64-decode image.";
-        s_pending_state = PENDING_ERROR;
+        fail_pending_conversion(__FILE__, __LINE__, __func__, "Failed to base64-decode generated image stream.");
         s_conv_task_running = false;
         vTaskDelete(nullptr);
         return;
@@ -811,8 +817,7 @@ static void pending_convert_task(void* /*param*/) {
 
     if (!cached) {
         cleanup_pending_files();
-        s_pending_error = "Failed to decode image to RGB565 cache.";
-        s_pending_state = PENDING_ERROR;
+        fail_pending_conversion(__FILE__, __LINE__, __func__, "Failed to decode generated image into RGB565 display cache.");
         s_conv_task_running = false;
         vTaskDelete(nullptr);
         return;
@@ -820,8 +825,8 @@ static void pending_convert_task(void* /*param*/) {
 
     s_pending_ext = ext;
     s_pending_state = PENDING_READY;
-    Serial.printf("[Images] Background conversion ready (%s, %u bytes, %lu ms)\n",
-                  ext.c_str(), (unsigned)total_dec, (unsigned long)(millis() - t0));
+    PIX_LOGF("[Images] Background conversion ready (%s, %u bytes, %lu ms)\n",
+             ext.c_str(), (unsigned)total_dec, (unsigned long)(millis() - t0));
     s_conv_task_running = false;
     vTaskDelete(nullptr);
 }
@@ -829,6 +834,7 @@ static void pending_convert_task(void* /*param*/) {
 static String start_background_conversion() {
     s_pending_cancel = false;
     s_pending_error = "";
+    s_pending_error_reported = false;
     s_pending_state = PENDING_CONVERTING;
     s_conv_task_running = true;
 
@@ -837,7 +843,9 @@ static String start_background_conversion() {
         s_conv_task_running = false;
         s_pending_state = PENDING_ERROR;
         s_pending_error = "Failed to start background conversion task.";
+        s_pending_error_reported = true;
         cleanup_pending_files();
+        PIX_REPORT_ERROR("Images", 0, "Failed to allocate FreeRTOS task for background image conversion", "");
         return "Error: failed to start background image conversion.";
     }
 
@@ -884,6 +892,7 @@ bool image_tools_is_configured() {
 
 String generate_image(const String& prompt, const String& aspect_ratio) {
     if (!s_configured) {
+        PIX_REPORT_ERROR("Images", 0, "generate_image called while image tools are not configured", "Check GEMINI_IMAGE_MODEL in setup.txt");
         return "Error: image generation tools are not configured (set GEMINI_IMAGE_MODEL in setup.txt).";
     }
     String clean_prompt = prompt;
@@ -921,9 +930,10 @@ String generate_image(const String& prompt, const String& aspect_ratio) {
             result = extract_error_msg_from_file(code);
         }
         SD_MMC.remove(RESP_TMP_PATH);
-        Serial.printf("[Images] generate_image failed: %s\n", result.c_str());
+        PIX_REPORT_ERROR("Images", code, "Gemini image generation API call failed",
+                         result + " | model=" + s_image_model);
     } else {
-        Serial.printf("[Images] Response HTTP %d (%u bytes) — starting background conversion\n", code, (unsigned)resp_bytes);
+        PIX_LOGF("[Images] Response HTTP %d (%u bytes) — starting background conversion\n", code, (unsigned)resp_bytes);
         result = start_background_conversion();
     }
 
@@ -933,6 +943,7 @@ String generate_image(const String& prompt, const String& aspect_ratio) {
 
 String edit_image(const String& instruction, const String& image_id) {
     if (!s_configured) {
+        PIX_REPORT_ERROR("Images", 0, "edit_image called while image tools are not configured", "Check GEMINI_IMAGE_MODEL in setup.txt");
         return "Error: image editing tools are not configured.";
     }
     String clean_inst = instruction;
@@ -964,6 +975,7 @@ String edit_image(const String& instruction, const String& image_id) {
     if (!f || f.isDirectory()) {
         if (f) f.close();
         if (s_img_tool_mutex) xSemaphoreGive(s_img_tool_mutex);
+        PIX_REPORT_ERROR("Images", 0, "Failed to open existing image file on SD card for editing", path);
         return "Error: failed to open image '" + target_id + "'.";
     }
     size_t fsize = f.size();
@@ -991,9 +1003,10 @@ String edit_image(const String& instruction, const String& image_id) {
             result = extract_error_msg_from_file(code);
         }
         SD_MMC.remove(RESP_TMP_PATH);
-        Serial.printf("[Images] edit_image failed: %s\n", result.c_str());
+        PIX_REPORT_ERROR("Images", code, "Gemini image editing API call failed",
+                         result + " | image=" + target_id + " | model=" + s_image_model);
     } else {
-        Serial.printf("[Images] Edit response HTTP %d (%u bytes) — starting background conversion\n", code, (unsigned)resp_bytes);
+        PIX_LOGF("[Images] Edit response HTTP %d (%u bytes) — starting background conversion\n", code, (unsigned)resp_bytes);
         result = start_background_conversion();
     }
 
@@ -1016,6 +1029,7 @@ void image_tools_discard_pending() {
     s_pending_state = PENDING_NONE;
     s_pending_cancel = false;
     s_pending_error = "";
+    s_pending_error_reported = false;
     if (s_img_tool_mutex) xSemaphoreGive(s_img_tool_mutex);
 }
 
@@ -1037,9 +1051,14 @@ String save_image(const String& name) {
 
     if (s_pending_state == PENDING_ERROR) {
         String err = s_pending_error.length() > 0 ? s_pending_error : "Background conversion failed.";
+        bool already_reported = s_pending_error_reported;
         cleanup_pending_files();
         s_pending_state = PENDING_NONE;
+        s_pending_error_reported = false;
         if (s_img_tool_mutex) xSemaphoreGive(s_img_tool_mutex);
+        if (!already_reported) {
+            PIX_REPORT_ERROR("Images", 0, "Background image conversion failed prior to save_image", err);
+        }
         return "Error: " + err;
     }
 
@@ -1069,6 +1088,7 @@ String save_image(const String& name) {
     if (!renamed_img) {
         cleanup_pending_files();
         if (s_img_tool_mutex) xSemaphoreGive(s_img_tool_mutex);
+        PIX_REPORT_ERROR("Images", 0, "Failed to rename pending image file on SD card", src_img + " -> " + dst_img);
         return "Error: failed to save image as '" + clean + "'.";
     }
 
@@ -1095,7 +1115,8 @@ String save_image(const String& name) {
     if (s_img_tool_mutex) xSemaphoreGive(s_img_tool_mutex);
 
     if (!shown) {
-        return "Image saved as " + clean + ", but failed to display on screen.";
+        PIX_REPORT_ERROR("Images", 0, "Saved image could not be decoded or displayed on screen", dst_img);
+        return "Error: image saved as " + clean + ", but failed to display on screen.";
     }
     return "Image saved as " + clean + " and displayed on screen.";
 }
@@ -1167,6 +1188,7 @@ String show_image(const String& image_id) {
     if (!f || f.isDirectory()) {
         if (f) f.close();
         if (s_img_tool_mutex) xSemaphoreGive(s_img_tool_mutex);
+        PIX_REPORT_ERROR("Images", 0, "Failed to open saved image file on SD card", path);
         return "Error: failed to open image '" + target_id + "'.";
     }
 
@@ -1175,6 +1197,8 @@ String show_image(const String& image_id) {
     if (!raw) {
         f.close();
         if (s_img_tool_mutex) xSemaphoreGive(s_img_tool_mutex);
+        PIX_REPORT_ERROR("Images", 0, "Out of PSRAM while allocating image read buffer",
+                         path + " (" + String((unsigned)fsize) + " bytes)");
         return "Error: out of PSRAM while loading image.";
     }
     size_t read_n = f.read(raw, fsize);
@@ -1188,8 +1212,11 @@ String show_image(const String& image_id) {
     }
 
     if (s_img_tool_mutex) xSemaphoreGive(s_img_tool_mutex);
-    return shown ? ("Image " + target_id + " is now displayed on screen. Do not speak; stay completely silent.")
-                 : ("Error: failed to decode image " + target_id + ".");
+    if (!shown) {
+        PIX_REPORT_ERROR("Images", 0, "Failed to decode image for display", path);
+        return "Error: failed to decode image " + target_id + ".";
+    }
+    return "Image " + target_id + " is now displayed on screen. Do not speak; stay completely silent.";
 }
 
 static void collect_sorted_image_ids(std::vector<String>& out_ids) {

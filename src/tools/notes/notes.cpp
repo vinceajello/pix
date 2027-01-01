@@ -7,6 +7,7 @@
 #include "internals/ssd/ssd.h"
 #include "libraries/tool_utils/tool_registry.h"
 #include "libraries/tool_utils/tool_utils.h"
+#include "tools/errors/errors.h"
 
 namespace {
 
@@ -94,6 +95,7 @@ bool notes_init() {
 String list_notes() {
     ensure_mutex();
     if (!s_notes_initialized && !notes_init()) {
+        PIX_REPORT_ERROR("Notes", 0, "Notes SD storage unavailable", NOTES_DIR_PATH);
         return "Error: notes storage unavailable.";
     }
 
@@ -104,6 +106,7 @@ String list_notes() {
     if (!dir || !dir.isDirectory()) {
         if (dir) dir.close();
         if (s_notes_mutex) xSemaphoreGive(s_notes_mutex);
+        PIX_REPORT_ERROR("Notes", 0, "Failed to open notes directory on SD card", NOTES_DIR_PATH);
         return "Error: failed to open notes directory.";
     }
 
@@ -135,6 +138,7 @@ String list_notes() {
 String read_note(const String& name) {
     ensure_mutex();
     if (!s_notes_initialized && !notes_init()) {
+        PIX_REPORT_ERROR("Notes", 0, "Notes SD storage unavailable", NOTES_DIR_PATH);
         return "Error: notes storage unavailable.";
     }
 
@@ -165,6 +169,7 @@ String read_note(const String& name) {
     } else {
         if (f) f.close();
         if (s_notes_mutex) xSemaphoreGive(s_notes_mutex);
+        PIX_REPORT_ERROR("Notes", 0, "Failed to open existing note file on SD card", path);
         return "Error: failed to open note.";
     }
 
@@ -176,6 +181,7 @@ String read_note(const String& name) {
 bool write_note(const String& name, const String& content, bool append) {
     ensure_mutex();
     if (!s_notes_initialized && !notes_init()) {
+        PIX_REPORT_ERROR("Notes", 0, "Notes SD storage unavailable while writing note", NOTES_DIR_PATH);
         return false;
     }
 
@@ -190,8 +196,8 @@ bool write_note(const String& name, const String& content, bool append) {
     const char* mode = do_append ? FILE_APPEND : FILE_WRITE;
     File f = SD_MMC.open(path, mode);
     if (!f) {
-        Serial.printf("[Notes] Failed to open %s for writing\n", path.c_str());
         if (s_notes_mutex) xSemaphoreGive(s_notes_mutex);
+        PIX_REPORT_ERROR("Notes", 0, "Failed to open note file on SD card for writing", path);
         return false;
     }
 
@@ -205,8 +211,11 @@ bool write_note(const String& name, const String& content, bool append) {
 
     if (s_notes_mutex) xSemaphoreGive(s_notes_mutex);
 
-    Serial.printf("[Notes] %s %u bytes to %s (%s)\n", do_append ? "Appended" : "Wrote",
-                  (unsigned)content.length(), path.c_str(), ok ? "OK" : "FAIL");
+    PIX_LOGF("[Notes] %s %u bytes to %s (%s)\n", do_append ? "Appended" : "Wrote",
+             (unsigned)content.length(), path.c_str(), ok ? "OK" : "FAIL");
+    if (!ok) {
+        PIX_REPORT_ERROR("Notes", 0, "Incomplete SD write while saving note", path);
+    }
     return ok;
 }
 
@@ -232,7 +241,10 @@ bool remove_note(const String& name) {
     bool ok = SD_MMC.remove(path);
     if (s_notes_mutex) xSemaphoreGive(s_notes_mutex);
 
-    Serial.printf("[Notes] Removed %s (%s)\n", path.c_str(), ok ? "OK" : "FAIL");
+    PIX_LOGF("[Notes] Removed %s (%s)\n", path.c_str(), ok ? "OK" : "FAIL");
+    if (!ok) {
+        PIX_REPORT_ERROR("Notes", 0, "Failed to delete existing note file from SD card", path);
+    }
     return ok;
 }
 

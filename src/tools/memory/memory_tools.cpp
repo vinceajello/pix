@@ -7,6 +7,7 @@
 #include "internals/ssd/ssd.h"
 #include "libraries/tool_utils/tool_registry.h"
 #include "libraries/tool_utils/tool_utils.h"
+#include "tools/errors/errors.h"
 
 namespace {
 
@@ -94,7 +95,7 @@ String read_memory() {
         f.close();
     } else {
         if (f) f.close();
-        Serial.printf("[Memory] Failed to open %s for reading\n", MEMORY_FILE_PATH);
+        PIX_LOGF("[Memory] Failed to open %s for reading\n", MEMORY_FILE_PATH);
     }
 
     if (s_mem_mutex) xSemaphoreGive(s_mem_mutex);
@@ -105,6 +106,7 @@ String read_memory() {
 bool write_memory(const String& content, bool append) {
     ensure_mutex();
     if (!s_mem_initialized && !memory_tools_init()) {
+        PIX_REPORT_ERROR("Memory", 0, "Persistent memory storage unavailable on SD card", MEMORY_FILE_PATH);
         return false;
     }
 
@@ -113,8 +115,8 @@ bool write_memory(const String& content, bool append) {
     const char* mode = append ? FILE_APPEND : FILE_WRITE;
     File f = SD_MMC.open(MEMORY_FILE_PATH, mode);
     if (!f) {
-        Serial.printf("[Memory] Failed to open %s for writing\n", MEMORY_FILE_PATH);
         if (s_mem_mutex) xSemaphoreGive(s_mem_mutex);
+        PIX_REPORT_ERROR("Memory", 0, "Failed to open persistent memory file on SD card for writing", MEMORY_FILE_PATH);
         return false;
     }
 
@@ -132,8 +134,11 @@ bool write_memory(const String& content, bool append) {
 
     if (s_mem_mutex) xSemaphoreGive(s_mem_mutex);
 
-    Serial.printf("[Memory] %s %u bytes to %s (%s)\n", append ? "Appended" : "Wrote", (unsigned)content.length(), MEMORY_FILE_PATH,
-                  ok ? "OK" : "FAIL");
+    PIX_LOGF("[Memory] %s %u bytes to %s (%s)\n", append ? "Appended" : "Wrote", (unsigned)content.length(), MEMORY_FILE_PATH,
+             ok ? "OK" : "FAIL");
+    if (!ok) {
+        PIX_REPORT_ERROR("Memory", 0, "Incomplete SD write while updating persistent memory", MEMORY_FILE_PATH);
+    }
     return ok;
 }
 
@@ -184,6 +189,10 @@ String memory_tools_execute(const char* name, cJSON* args) {
     if (!name) return "Error: missing tool name";
 
     if (strcmp(name, "read_memory") == 0) {
+        if (!s_mem_initialized && !memory_tools_init()) {
+            PIX_REPORT_ERROR("Memory", 0, "Persistent memory storage unavailable on SD card", MEMORY_FILE_PATH);
+            return "Error: persistent memory storage unavailable.";
+        }
         String mem = read_memory();
         if (mem.length() == 0) {
             return "(Memory is currently empty)";
