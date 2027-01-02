@@ -117,3 +117,67 @@ String ssd_read_setup_variable(const char* key, const String& default_value, con
     auto it = variables.find(String(key));
     return (it != variables.end()) ? it->second : default_value;
 }
+
+bool ssd_is_protected_config_key(const String& key) {
+    String upper = key;
+    upper.trim();
+    upper.toUpperCase();
+    if (upper.length() == 0) return true;
+
+    static const char* const kProtectedKeys[] = {
+        "SSID",
+        "PASSWORD",
+        "WIFI_SSID",
+        "WIFI_PASSWORD",
+        "GEMINI_API_KEY",
+        "GEMINI_LIVE_MODEL",
+        "GEMINI_LIVE_VOICE",
+        "GEMINI_IMAGE_MODEL",
+        "GEMINI_DEV_MODEL",
+        "GMAIL_EMAIL",
+        "GMAIL_APP_PASSWORD",
+        "GCAL_CLIENT_ID",
+        "GCAL_CLIENT_SECRET",
+        "GCAL_REFRESH_TOKEN",
+        "GCAL_CALENDAR_ID",
+        "SFTP_USERNAME",
+        "SFTP_PASSWORD",
+        nullptr
+    };
+
+    for (size_t i = 0; kProtectedKeys[i] != nullptr; ++i) {
+        if (upper == kProtectedKeys[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+String ssd_get_safe_custom_config(const String& key, const String& default_value) {
+    String trimmed = key;
+    trimmed.trim();
+    if (trimmed.length() == 0 || ssd_is_protected_config_key(trimmed)) {
+        return default_value;
+    }
+
+    std::map<String, String> variables;
+    if (!ssd_read_setup_variables(variables, SSD_SETUP_FILE_PATH)) {
+        return default_value;
+    }
+
+    auto it = variables.find(trimmed);
+    if (it != variables.end()) {
+        return it->second;
+    }
+    // Fallback case-insensitive match for user convenience
+    String target_upper = trimmed;
+    target_upper.toUpperCase();
+    for (const auto& entry : variables) {
+        String k = entry.first;
+        k.toUpperCase();
+        if (k == target_upper && !ssd_is_protected_config_key(entry.first)) {
+            return entry.second;
+        }
+    }
+    return default_value;
+}

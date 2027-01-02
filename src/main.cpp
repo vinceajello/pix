@@ -18,6 +18,7 @@
 #include "llm/geminilive.h"                     // Google Gemini Live API (wss://)
 #include "pix/pix.h"                            // Pix agent system prompt
 #include "tools/calendar/calendar.h"            // Google Calendar tools (list_events / create_event / update_event / freebusy_query)
+#include "tools/custom_tools/custom_tools.h"    // On-device Lua 5.4 custom tools & GEMINI_DEV_MODEL builder
 #include "tools/email/email.h"                  // Gmail IMAP tools (read_latest_emails / read_email / mark_email_as_read)
 #include "tools/errors/errors.h"                // Diagnostic trace logger, /errors storage & error tools
 #include "tools/images/images.h"                // Nano Banana image generation & editing tools
@@ -37,6 +38,7 @@ String GEMINI_API_KEY = String("");
 String GEMINI_LIVE_MODEL = String("");
 String GEMINI_LIVE_VOICE = String("");
 String GEMINI_IMAGE_MODEL = String("");
+String GEMINI_DEV_MODEL = String("");
 String GMAIL_EMAIL = String("");
 String GMAIL_APP_PASSWORD = String("");
 String GCAL_CLIENT_ID = String("");
@@ -161,6 +163,7 @@ void setup() {
     GEMINI_LIVE_MODEL = setup_vars["GEMINI_LIVE_MODEL"];
     GEMINI_LIVE_VOICE = setup_vars["GEMINI_LIVE_VOICE"];
     GEMINI_IMAGE_MODEL = setup_vars["GEMINI_IMAGE_MODEL"];
+    GEMINI_DEV_MODEL = setup_vars["GEMINI_DEV_MODEL"];
     GMAIL_EMAIL = setup_vars["GMAIL_EMAIL"];
     GMAIL_APP_PASSWORD = setup_vars["GMAIL_APP_PASSWORD"];
     GCAL_CLIENT_ID = setup_vars["GCAL_CLIENT_ID"];
@@ -218,6 +221,11 @@ void setup() {
         delay(300);
     }
 
+    // --- INITIALIZE CUSTOM LUA TOOLS (/custom_tools/ + OPTIONAL GEMINI_DEV_MODEL) ---
+    bool custom_tools_ok = ssd_ok && custom_tools_init(GEMINI_API_KEY, GEMINI_DEV_MODEL);
+    boot.step("Initializing Custom Tools", custom_tools_ok);
+    delay(300);
+
     // --- INITIALIZE GEMINI LIVE ---
     bool gemini_ok = gemini_live_init(GEMINI_API_KEY, GEMINI_LIVE_MODEL, GEMINI_LIVE_VOICE, PIX_SYSTEM_PROMPT);
     boot.step("Initializing Gemini Live", gemini_ok);
@@ -242,13 +250,14 @@ void loop() {
     // Poll button states
     buttons_update();
 
-    // Poll touch swipe gestures (active when an image is displayed)
+    // Poll touch swipe gestures (active when an image or custom visual card is displayed)
     touch_update();
     TouchGesture gesture = touch_consume_gesture();
     if (gesture != TOUCH_GESTURE_NONE && ui_face_is_image_shown()) {
-        if (gesture == TOUCH_SWIPE_LEFT) {
+        UiOverlayOwner owner = ui_face_get_overlay_owner();
+        if (gesture == TOUCH_SWIPE_LEFT && owner == UI_OVERLAY_GALLERY) {
             show_next_image();
-        } else if (gesture == TOUCH_SWIPE_RIGHT) {
+        } else if (gesture == TOUCH_SWIPE_RIGHT && owner == UI_OVERLAY_GALLERY) {
             show_prev_image();
         } else if (gesture == TOUCH_SWIPE_UP) {
             hide_image();

@@ -50,6 +50,7 @@ static uint16_t s_img_w = 0;
 static uint16_t s_img_h = 0;
 static lv_img_dsc_t s_img_dsc = {};
 static volatile bool s_image_visible = false;
+static volatile UiOverlayOwner s_overlay_owner = UI_OVERLAY_NONE;
 static bool s_applied_image_visible = false;
 static volatile bool s_image_dirty = false;
 static uint32_t s_last_applied_eye_color = COLOR_WHITE;
@@ -211,6 +212,9 @@ static void update_mouth(uint32_t now) {
                         break;
                     case UI_FACE_TOOL_ERRORS:
                         src = &icon_errors;
+                        break;
+                    case UI_FACE_TOOL_CUSTOM:
+                        src = &icon_custom_tool;
                         break;
                     default:
                         break;
@@ -381,7 +385,7 @@ void ui_face_clear_tool_icon() {
 
 void ui_face_set_notification_indicator(bool visible) { s_notif_dot_visible = visible; }
 
-bool ui_face_show_image_rgb565(const uint16_t* pixels, uint16_t width, uint16_t height) {
+bool ui_face_show_image_rgb565(const uint16_t* pixels, uint16_t width, uint16_t height, UiOverlayOwner owner) {
     if (!pixels || width == 0 || height == 0 || width > SCREEN_WIDTH || height > SCREEN_HEIGHT) {
         return false;
     }
@@ -403,6 +407,7 @@ bool ui_face_show_image_rgb565(const uint16_t* pixels, uint16_t width, uint16_t 
     memcpy(s_img_buf, pixels, copy_bytes);
     s_img_w = width;
     s_img_h = height;
+    s_overlay_owner = owner;
     s_image_dirty = true;
     s_image_visible = true;
 
@@ -412,10 +417,15 @@ bool ui_face_show_image_rgb565(const uint16_t* pixels, uint16_t width, uint16_t 
 
 void ui_face_hide_image() {
     s_image_visible = false;
+    s_overlay_owner = UI_OVERLAY_NONE;
     s_listen_border_visible = false;
 }
 
 bool ui_face_is_image_shown() { return s_image_visible; }
+
+UiOverlayOwner ui_face_get_overlay_owner() {
+    return s_image_visible ? s_overlay_owner : UI_OVERLAY_NONE;
+}
 
 void ui_face_set_image_listening_border(bool visible) { s_listen_border_visible = visible; }
 

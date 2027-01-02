@@ -20,6 +20,8 @@ struct ToolSuiteEntry {
     uint32_t icon_hold_ms;                                // Icon hold duration while running
     const char* prompt_snippet;                           // System prompt instruction appended when configured
     bool (*should_stop_session)(const char* fn_name, const String& result);  // Optional post-exec stop hook
+    bool (*owns_tool)(const char* fn_name) = nullptr;     // Optional dynamic tool ownership predicate
+    void (*append_dynamic_prompt)(String& full_instruction) = nullptr;  // Optional dynamic prompt builder
 };
 
 /**
@@ -42,6 +44,12 @@ void tool_registry_append_prompts(String& full_instruction);
  * @brief Look up the tool suite that owns fn_name, or nullptr if unknown.
  */
 const ToolSuiteEntry* tool_registry_find(const char* fn_name);
+
+/**
+ * @brief Check whether fn_name collides with any statically declared tool in any registered
+ *        suite (including unconfigured built-in suites), optionally ignoring ignore_suite.
+ */
+bool tool_registry_is_reserved_name(const char* fn_name, const char* ignore_suite = nullptr);
 
 /**
  * @brief Dispatch a tool call through the registry, managing the face tool icon and

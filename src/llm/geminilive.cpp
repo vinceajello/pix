@@ -795,9 +795,6 @@ static void ws_task_func(void* param) {
     cJSON* mods = cJSON_AddArrayToObject(gen_cfg, "responseModalities");
     cJSON_AddItemToArray(mods, cJSON_CreateString("AUDIO"));
 
-    cJSON* think_cfg = cJSON_AddObjectToObject(gen_cfg, "thinkingConfig");
-    cJSON_AddNumberToObject(think_cfg, "thinkingBudget", 256);
-
     if (s_voice.length() > 0) {
         cJSON* speech_cfg = cJSON_AddObjectToObject(gen_cfg, "speechConfig");
         cJSON* voice_cfg = cJSON_AddObjectToObject(speech_cfg, "voiceConfig");
@@ -846,15 +843,7 @@ static void ws_task_func(void* param) {
     // Register all configured tool suites from unified ToolRegistry
     tool_registry_add_all_declarations(setup);
 
-    // Enable server-side Google Search grounding
     cJSON* tools_arr = cJSON_GetObjectItem(setup, "tools");
-    if (!tools_arr) {
-        tools_arr = cJSON_AddArrayToObject(setup, "tools");
-    }
-    cJSON* search_tool = cJSON_CreateObject();
-    cJSON_AddObjectToObject(search_tool, "googleSearch");
-    cJSON_AddItemToArray(tools_arr, search_tool);
-
     int tool_decl_count = 0;
     if (tools_arr && cJSON_IsArray(tools_arr)) {
         int tc = cJSON_GetArraySize(tools_arr);
@@ -863,6 +852,16 @@ static void ws_task_func(void* param) {
             cJSON* fds = (t && cJSON_IsObject(t)) ? cJSON_GetObjectItem(t, "functionDeclarations") : nullptr;
             if (fds && cJSON_IsArray(fds)) tool_decl_count += cJSON_GetArraySize(fds);
         }
+    }
+    // Note: Do not mix server-side googleSearch with functionDeclarations on native-audio Live
+    // endpoints, as combining them with AUDIO modality triggers WebSocket 1007 CONTENT_TYPE_AUDIO.
+    if (tool_decl_count == 0) {
+        if (!tools_arr) {
+            tools_arr = cJSON_AddArrayToObject(setup, "tools");
+        }
+        cJSON* search_tool = cJSON_CreateObject();
+        cJSON_AddObjectToObject(search_tool, "googleSearch");
+        cJSON_AddItemToArray(tools_arr, search_tool);
     }
 
     char* setup_json = cJSON_PrintUnformatted(setup_root);
@@ -1173,7 +1172,7 @@ bool gemini_live_init(const String& api_key, const String& model, const String& 
     if (!s_error_inject_q) s_error_inject_q = xQueueCreate(4, sizeof(String*));
     if (!s_cancel_mux) s_cancel_mux = xSemaphoreCreateMutex();
     if (!s_tool_worker_task && s_tool_req_q && s_tool_resp_q) {
-        xTaskCreatePinnedToCore(tool_worker_task_func, "tool_worker", 16384, NULL, 1, &s_tool_worker_task, 0);
+        xTaskCreatePinnedToCore(tool_worker_task_func, "tool_worker", 24576, NULL, 1, &s_tool_worker_task, 0);
     }
 
     if (!mic_is_initialized()) {

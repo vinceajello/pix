@@ -17,7 +17,7 @@ static bool suite_is_enabled(const ToolSuiteEntry& entry) {
 }  // namespace
 
 bool tool_registry_register(const ToolSuiteEntry& entry) {
-    if (!entry.suite_name || !entry.tool_names || !entry.execute) {
+    if (!entry.suite_name || (!entry.tool_names && !entry.owns_tool) || !entry.execute) {
         return false;
     }
 
@@ -48,9 +48,13 @@ void tool_registry_add_all_declarations(cJSON* setup_obj) {
 
 void tool_registry_append_prompts(String& full_instruction) {
     for (size_t i = 0; i < s_suite_count; ++i) {
-        if (suite_is_enabled(s_suites[i]) && s_suites[i].prompt_snippet && s_suites[i].prompt_snippet[0] != '\0') {
+        if (!suite_is_enabled(s_suites[i])) continue;
+        if (s_suites[i].prompt_snippet && s_suites[i].prompt_snippet[0] != '\0') {
             full_instruction += "\n";
             full_instruction += s_suites[i].prompt_snippet;
+        }
+        if (s_suites[i].append_dynamic_prompt) {
+            s_suites[i].append_dynamic_prompt(full_instruction);
         }
     }
 }
@@ -60,13 +64,36 @@ const ToolSuiteEntry* tool_registry_find(const char* fn_name) {
     for (size_t i = 0; i < s_suite_count; ++i) {
         if (!suite_is_enabled(s_suites[i])) continue;
         const char* const* names = s_suites[i].tool_names;
-        for (size_t j = 0; names[j] != nullptr; ++j) {
-            if (strcmp(names[j], fn_name) == 0) {
-                return &s_suites[i];
+        if (names != nullptr) {
+            for (size_t j = 0; names[j] != nullptr; ++j) {
+                if (strcmp(names[j], fn_name) == 0) {
+                    return &s_suites[i];
+                }
             }
+        }
+        if (s_suites[i].owns_tool != nullptr && s_suites[i].owns_tool(fn_name)) {
+            return &s_suites[i];
         }
     }
     return nullptr;
+}
+
+bool tool_registry_is_reserved_name(const char* fn_name, const char* ignore_suite) {
+    if (!fn_name || fn_name[0] == '\0') return false;
+    for (size_t i = 0; i < s_suite_count; ++i) {
+        if (ignore_suite && s_suites[i].suite_name && strcmp(s_suites[i].suite_name, ignore_suite) == 0) {
+            continue;
+        }
+        const char* const* names = s_suites[i].tool_names;
+        if (names != nullptr) {
+            for (size_t j = 0; names[j] != nullptr; ++j) {
+                if (strcmp(names[j], fn_name) == 0) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 String tool_registry_execute(const char* fn_name, cJSON* args, bool* out_stop_session) {

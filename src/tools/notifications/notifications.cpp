@@ -588,6 +588,18 @@ int clear_notifications() {
     return deleted;
 }
 
+bool notifications_push_custom(const String& source_id, const String& title, const String& message) {
+    if (!s_notif_initialized && !notifications_init()) {
+        return false;
+    }
+    ensure_mutex();
+    if (s_notif_mutex) xSemaphoreTake(s_notif_mutex, portMAX_DELAY);
+    bool ok = create_notification_locked("custom_tool", source_id, title, message, "");
+    refresh_indicator_locked();
+    if (s_notif_mutex) xSemaphoreGive(s_notif_mutex);
+    return ok;
+}
+
 void notifications_add_declarations(cJSON* setup_obj) {
     if (!setup_obj) return;
 

@@ -38,3 +38,14 @@ bool ssd_read_setup_variables(std::map<String, String>& variables, const char* p
  * @return The variable value if found, otherwise default_value.
  */
 String ssd_read_setup_variable(const char* key, const String& default_value = "", const char* path = SSD_SETUP_FILE_PATH);
+
+/**
+ * @brief Read a user-defined configuration variable from /setup/setup.txt while blocking
+ *        core system secrets (Wi-Fi password, Gemini/Gmail/Calendar/SFTP credentials).
+ */
+String ssd_get_safe_custom_config(const String& key, const String& default_value = "");
+
+/**
+ * @brief Check whether a setup.txt variable key is a protected core secret.
+ */
+bool ssd_is_protected_config_key(const String& key);

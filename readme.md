@@ -14,6 +14,8 @@ It connects to the Google Gemini Live API over Wi-Fi allowing to talk to it natu
 - Google Calendar integration (view, create, and update events)
 - Gmail integration (read and manage emails)
 - Image generation, editing and gallery
+- On-device custom Lua 5.4 tool creation, editing, persistence (`/custom_tools/`), and visual AMOLED cards
+- Automatic runtime error trace forwarding & spoken diagnosis (red eyes)
 - MicroSD card storage with an SFTP server (`pix.local`) for easy file access
 
 ## Setup & Configuration
@@ -37,10 +39,12 @@ GEMINI_LIVE_VOICE=your-gemini-live-voice
 Add any of these to `/setup/setup.txt` to enable extra features:
 
 - **Time & Timezone:** `TIMEZONE` (used for NTP clock sync and Calendar)
+- **On-Device Custom Tool Development:** `GEMINI_DEV_MODEL` (enables `create_tool` and `edit_tool` to build & self-verify custom Lua 5.4 tools on the fly; already-saved custom tools in `/custom_tools/` always run)
 - **Image Generation / Editing:** `GEMINI_IMAGE_MODEL`
 - **Gmail:** `GMAIL_EMAIL`, `GMAIL_APP_PASSWORD`
 - **Google Calendar:** `GCAL_CLIENT_ID`, `GCAL_CLIENT_SECRET`, `GCAL_REFRESH_TOKEN`, `GCAL_CALENDAR_ID`
 - **SFTP Server (`pix.local`):** `SFTP_USERNAME`, `SFTP_PASSWORD`
+- **Custom Tool API Keys:** Any additional `KEY=VALUE` entries you add to `/setup/setup.txt` can be read safely by your custom tools via `pix.config.get("KEY")` (core Wi-Fi, Gemini, Gmail, Calendar, and SFTP credentials remain protected)
 
 ## How to use pix
 

@@ -38,6 +38,12 @@ bool remove_notification(const String& notification_id);
 int clear_notifications();
 
 /**
+ * @brief Create a pending notification directly from a custom tool or subsystem
+ *        and update the on-screen notification indicator dot.
+ */
+bool notifications_push_custom(const String& source_id, const String& title, const String& message);
+
+/**
  * @brief Attach Gemini Live functionDeclarations for read_notification,
  *        remove_notification, and clear_notifications to a setup cJSON object.
  */
