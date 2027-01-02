@@ -23,7 +23,8 @@ enum UiFaceToolIcon {
     UI_FACE_TOOL_NOTIFICATIONS,
     UI_FACE_TOOL_IMAGE,
     UI_FACE_TOOL_ERRORS,
-    UI_FACE_TOOL_CUSTOM
+    UI_FACE_TOOL_CUSTOM,
+    UI_FACE_TOOL_WEB
 };
 
 enum UiOverlayOwner {

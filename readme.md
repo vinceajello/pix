@@ -10,6 +10,7 @@ It connects to the Google Gemini Live API over Wi-Fi allowing to talk to it natu
 
 - Simple but expressive pixel face UI
 - Real-time voice conversations powered by Gemini Live
+- Live Google Search grounding and webpage / URL content reading (`web_search`, `fetch_webpage`)
 - Built-in assistant tools: timers, reminders, notes, persistent memory, and notifications
 - Google Calendar integration (view, create, and update events)
 - Gmail integration (read and manage emails)
@@ -39,7 +40,7 @@ GEMINI_LIVE_VOICE=your-gemini-live-voice
 Add any of these to `/setup/setup.txt` to enable extra features:
 
 - **Time & Timezone:** `TIMEZONE` (used for NTP clock sync and Calendar)
-- **On-Device Custom Tool Development:** `GEMINI_DEV_MODEL` (enables `create_tool` and `edit_tool` to build & self-verify custom Lua 5.4 tools on the fly; already-saved custom tools in `/custom_tools/` always run)
+- **On-Device Custom Tool Development & Web Grounding:** `GEMINI_DEV_MODEL` (enables `create_tool` and `edit_tool` to build & self-verify custom Lua 5.4 tools on the fly, and powers `web_search` / `fetch_webpage` which otherwise default to `gemini-flash-latest`; already-saved custom tools in `/custom_tools/` always run)
 - **Image Generation / Editing:** `GEMINI_IMAGE_MODEL`
 - **Gmail:** `GMAIL_EMAIL`, `GMAIL_APP_PASSWORD`
 - **Google Calendar:** `GCAL_CLIENT_ID`, `GCAL_CLIENT_SECRET`, `GCAL_REFRESH_TOKEN`, `GCAL_CALENDAR_ID`

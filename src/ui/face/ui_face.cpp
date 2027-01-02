@@ -216,6 +216,9 @@ static void update_mouth(uint32_t now) {
                     case UI_FACE_TOOL_CUSTOM:
                         src = &icon_custom_tool;
                         break;
+                    case UI_FACE_TOOL_WEB:
+                        src = &icon_web;
+                        break;
                     default:
                         break;
                 }

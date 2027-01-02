@@ -27,6 +27,7 @@
 #include "tools/notifications/notifications.h"  // Notifications watchdog & tools (read/remove/clear)
 #include "tools/reminders/reminders.h"          // Reminders tools (add/remove/list)
 #include "tools/timers/timers.h"                // Timers tools (add/remove/list)
+#include "tools/web/web_tools.h"                // Google Search & Webpage content reader tools
 #include "ui/boot_sequence/ui_boot_sequence.h"  // Boot sequence UI
 #include "ui/face/ui_face.h"                    // Pixel eyes & sound-wave mouth UI
 
@@ -224,6 +225,11 @@ void setup() {
     // --- INITIALIZE CUSTOM LUA TOOLS (/custom_tools/ + OPTIONAL GEMINI_DEV_MODEL) ---
     bool custom_tools_ok = ssd_ok && custom_tools_init(GEMINI_API_KEY, GEMINI_DEV_MODEL);
     boot.step("Initializing Custom Tools", custom_tools_ok);
+    delay(300);
+
+    // --- INITIALIZE WEB SEARCH & WEBPAGE READER TOOLS ---
+    bool web_ok = web_tools_init(GEMINI_API_KEY, GEMINI_DEV_MODEL);
+    boot.step("Initializing Web Tools", web_ok);
     delay(300);
 
     // --- INITIALIZE GEMINI LIVE ---
